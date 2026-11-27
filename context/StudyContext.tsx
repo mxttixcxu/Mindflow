@@ -1,0 +1,1263 @@
+import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode, useMemo, useRef } from 'react';
+import { dbService } from '../services/DatabaseService';
+import { useAuth } from './AuthContext';
+import { translations } from '../utils/translations';
+import { normalizeDate, addDaysToLocalDate } from '../utils/dateUtils';
+import { SOUND_FILES, getAdjustedVolume, playTimerChime } from '../utils/soundConfig';
+import { 
+  Task, Test, Project, Session, StudyDNA, Stats, AppSettings, PageDrafts, 
+  TimerState, ChatSession, ChatMessage, SoundType, Badge 
+} from '../types';
+
+// Exported Utilities
+export const generateId = () => Date.now().toString(36) + Math.random().toString(36).substring(2, 9);
+export const getLocalDate = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+const BADGE_ICONS: Record<string, string> = {
+    newbie: '🌱',
+    task_master: '✅',
+    task_warrior: '⚔️',
+    deep_diver: '🤿',
+    focus_monk: '🧘',
+    high_performer: '🚀',
+    top_grade: '💯',
+    streak_keeper: '🔥',
+    planner_elite: '📅',
+    project_manager: '📁',
+    polymath: '🧠',
+    visual_learner: '👁️',
+    perfectionist: '💎',
+    night_owl: '🦉',
+    early_bird: '🐦',
+    weekend_warrior: '🛡️',
+    marathon_runner: '🏃',
+    chrononaut: '⏳',
+    iron_will: '⛓️',
+    library_legend: '📚',
+    data_hoarder: '💾',
+    social_butterfly: '🦋',
+    scholar_supreme: '👑',
+    consistency_king: '🏰',
+    scholar_apprentice: '📜',
+    scholar_master: '🎓',
+    task_titan: '🗿',
+    project_ceo: '💼',
+    exam_slayer: '🗡️',
+    session_centurion: '🏛️',
+    chatterbox: '💬',
+    week_streak: '📅',
+    month_streak: '🗓️',
+    sunrise_chaser: '🌅',
+    burnout_proof: '🛡️',
+    efficiency_expert: '⚡',
+    quick_fix: '🩹',
+    deep_work_pro: '🌊',
+    retro_king: '👑',
+    future_planner: '🔮',
+    early_adopter: '👶',
+    clean_slate: '🧼',
+    sound_engineer: '🎧',
+    task_hoarder: '📦',
+    minimalist: '🍃',
+    weekend_warrior_plus: '🎖️',
+    pomodoro_master: '🍅',
+    feynman_grandmaster: '👨‍🏫',
+    active_recall_god: '⚡',
+    blurting_beast: '🗣️',
+    grade_hunter: '🏹',
+    project_finisher: '🏁',
+    diversified: '🌈',
+    night_shift: '🌙',
+    lunch_break: '🍔',
+    note_taker: '📝',
+    diagram_artist: '🎨',
+    flashcard_fanatic: '🃏',
+    resilient: '🌵',
+    centenarian: '💯',
+    konami_code: '🎮',
+    midnight_oil: '🕯️',
+    click_spammer: '🖱️',
+    binary_mind: '01',
+    the_architect: '📐',
+    ghost_protocol: '👻',
+    architect: '🏗️',
+    scholar_grandmaster: '🧙',
+    completionist: '✅',
+    echo_chamber: '📢',
+    time_traveler: '⏳',
+    doppelganger: '👯',
+    risk_taker: '🎲',
+    zen_master: '☯️'
+};
+
+interface StudyContextType {
+  // Data
+  tasks: Task[];
+  tests: Test[];
+  projects: Project[];
+  sessions: Session[];
+  stats: Stats;
+  
+  // Actions
+  addTasks: (tasks: Task[]) => void;
+  addTask: (task: Task) => void;
+  updateTaskTitle: (id: string, title: string) => void;
+  updateTaskPriority: (id: string, priority: 'low' | 'medium' | 'high') => void;
+  updateTaskDate: (id: string, date: string) => void;
+  toggleTaskComplete: (id: string) => void;
+  deleteTask: (id: string) => void;
+  clearCompletedTasks: () => void;
+  batchUpdateTasks: (updates: { id: string, changes: Partial<Task> }[]) => void;
+  reorderTasks: (tasks: Task[]) => void;
+
+  addTests: (tests: Test[]) => void;
+  addTest: (test: Test) => void;
+  updateTest: (id: string, updates: Partial<Test>) => void;
+  deleteTest: (id: string) => void;
+
+  addProjects: (projects: Project[]) => void;
+  addProject: (project: Project) => void;
+  updateProject: (id: string, updates: Partial<Project>) => void;
+  deleteProject: (id: string) => void;
+
+  addSession: (session: Session) => void;
+  updateSession: (id: string, updates: Partial<Session>) => void;
+
+  // Focus Session
+  isFocusSessionActive: boolean;
+  toggleFocusSession: () => void;
+  setFocusSessionActive: (active: boolean) => void;
+  exitFocusSession: () => void;
+
+  // Chat
+  chatSessions: ChatSession[];
+  currentChatSessionId: string | null;
+  currentChatHistory: ChatMessage[];
+  createNewChatSession: (title: string) => Promise<string>;
+  selectChatSession: (id: string) => void;
+  deleteChatSession: (id: string) => void;
+  renameChatSession: (id: string, title: string) => void;
+  addChatMessage: (message: ChatMessage) => void;
+  clearChat: () => void;
+
+  // Settings & Drafts
+  settings: AppSettings;
+  updateSettings: (newSettings: Partial<AppSettings>) => void;
+  isSettingsOpen: boolean;
+  setIsSettingsOpen: (v: boolean) => void;
+  importDatabase: (sql: string) => boolean;
+  compressDatabase: () => boolean;
+  getStorageUsage: () => number;
+  drafts: PageDrafts;
+  updateDraft: (key: keyof PageDrafts, value: any) => void;
+
+  // Sounds (Centralized Audio Engine)
+  isSoundMenuOpen: boolean;
+  setIsSoundMenuOpen: (v: boolean) => void;
+  currentSound: SoundType;
+  setCurrentSound: (s: SoundType) => void;
+  isSoundPlaying: boolean;
+  setIsSoundPlaying: (v: boolean) => void;
+  activeSounds: Partial<Record<SoundType, number>>;
+  isMixMode: boolean;
+  setIsMixMode: (v: boolean) => void;
+  soundVolume: number;
+  setSoundVolume: (v: number) => void;
+  soundLoading: SoundType | null;
+  soundError: string | null;
+  soundTimerDuration: number | null;
+  soundTimeLeft: number;
+  setSoundTimerDuration: (mins: number | null) => void;
+  playSound: (sound: SoundType) => void;
+  toggleSound: () => void;
+  setLayerVolume: (sound: SoundType, vol: number) => void;
+  applySoundPreset: (presetSounds: Partial<Record<SoundType, number>>) => void;
+  stopAudio: () => void;
+
+  // Gamification
+  getAllBadges: () => Badge[];
+  triggerEasterEgg: (id: string) => void;
+  markBrainstormUsed: () => void;
+
+  // Utils
+  t: (key: string) => string;
+}
+
+interface TimerContextType {
+  timer: TimerState;
+  setTimerVisibility: (v: boolean) => void;
+  toggleTimer: () => void;
+  resetTimer: () => void;
+  addMinutesToTimer: (minutes: number) => void;
+  setTimerMode: (mode: 'focus' | 'shortBreak' | 'longBreak') => void;
+}
+
+const StudyContext = createContext<StudyContextType | undefined>(undefined);
+const TimerContext = createContext<TimerContextType | undefined>(undefined);
+
+export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
+  const { user, updateUserStats } = useAuth();
+  
+  // --- STATE ---
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [tests, setTests] = useState<Test[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [sessions, setSessions] = useState<Session[]>([]);
+  
+  const [isFocusSessionActive, setIsFocusSessionActive] = useState<boolean>(() => {
+      try {
+          return localStorage.getItem('mindflow_focus_session') === 'true';
+      } catch {
+          return false;
+      }
+  });
+  
+  const [chatSessions, setChatSessions] = useState<ChatSession[]>([]);
+  const [currentChatSessionId, setCurrentChatSessionId] = useState<string | null>(null);
+  const currentChatSessionIdRef = useRef<string | null>(null);
+  const [currentChatHistory, setCurrentChatHistory] = useState<ChatMessage[]>([]);
+
+  const [settings, setSettings] = useState<AppSettings>(() => ({
+      theme: 'dark', 
+      language: 'it', 
+      notifications: true,
+      focusDuration: 25, 
+      shortBreakDuration: 5, 
+      longBreakDuration: 15
+  }));
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  
+  const [drafts, setDrafts] = useState<PageDrafts>({ brainstormInput: '', chatInput: '', cardStudyCards: [] });
+  
+  const [timer, setTimer] = useState<TimerState>({ isActive: false, timeLeft: 25 * 60, isVisible: false, mode: 'focus' });
+  
+  // --- CENTRALIZED SOUND ENGINE STATE ---
+  const [isSoundMenuOpen, setIsSoundMenuOpen] = useState(false);
+  const [currentSound, setCurrentSound] = useState<SoundType>(() => {
+      try {
+          const saved = localStorage.getItem('mindflow_current_sound') as SoundType | null;
+          return saved && SOUND_FILES[saved] ? saved : 'rainWindow';
+      } catch {
+          return 'rainWindow';
+      }
+  });
+  const [isSoundPlaying, setIsSoundPlaying] = useState(false);
+  const [activeSounds, setActiveSounds] = useState<Partial<Record<SoundType, number>>>({});
+  const [isMixMode, setIsMixMode] = useState(false);
+  const [soundVolume, setSoundVolumeState] = useState<number>(() => {
+      try {
+          const saved = parseFloat(localStorage.getItem('mindflow_sound_volume') || '0.5');
+          return Number.isFinite(saved) ? Math.max(0, Math.min(1, saved)) : 0.5;
+      } catch {
+          return 0.5;
+      }
+  });
+  const [soundLoading, setSoundLoading] = useState<SoundType | null>(null);
+  const [soundError, setSoundError] = useState<string | null>(null);
+  const [soundTimerDuration, setSoundTimerDuration] = useState<number | null>(null);
+  const [soundTimeLeft, setSoundTimeLeft] = useState<number>(0);
+
+  const audioElementsRef = useRef<Map<SoundType, HTMLAudioElement>>(new Map());
+  const soundGenRef = useRef<number>(0);
+  const soundVolumeRef = useRef<number>(soundVolume);
+  const activeSoundsRef = useRef<Partial<Record<SoundType, number>>>(activeSounds);
+  const currentSoundRef = useRef<SoundType>(currentSound);
+  const isSoundPlayingRef = useRef<boolean>(isSoundPlaying);
+  const isMixModeRef = useRef<boolean>(isMixMode);
+  const soundSleepTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => { soundVolumeRef.current = soundVolume; }, [soundVolume]);
+  useEffect(() => { activeSoundsRef.current = activeSounds; }, [activeSounds]);
+  useEffect(() => { currentSoundRef.current = currentSound; }, [currentSound]);
+  useEffect(() => { isSoundPlayingRef.current = isSoundPlaying; }, [isSoundPlaying]);
+  useEffect(() => { isMixModeRef.current = isMixMode; }, [isMixMode]);
+
+  // Time ticker for dynamic stats (Energy recovery, Memory decay)
+  const [now, setNow] = useState(Date.now());
+
+  const [stats, setStats] = useState<Stats>({
+      focusScore: 0, disciplineScore: 0, efficiencyScore: 0, dedicationScore: 0,
+      totalStudyMinutes: 0, averageGrade: 0, streak: 0,
+      dna: {
+          chronotype: 'Undetermined', averageSessionDuration: 0, learningStyle: 'Mixed',
+          burnoutRisk: 'Low', memoryHealth: 100,
+          metrics: { attention: 50, memory: 50, energy: 50, consistency: 50, efficiency: 50 }
+      }
+  });
+
+  // Interval to update 'now' every minute to keep stats alive
+  useEffect(() => {
+      const interval = setInterval(() => setNow(Date.now()), 60000); 
+      return () => clearInterval(interval);
+  }, []);
+
+  // --- AUDIO ENGINE HELPERS ---
+  const getOrCreateAudio = useCallback((sound: SoundType): HTMLAudioElement => {
+      let audio = audioElementsRef.current.get(sound);
+      if (!audio) {
+          audio = new Audio(SOUND_FILES[sound]);
+          audio.loop = true;
+          audio.preload = 'auto';
+          audioElementsRef.current.set(sound, audio);
+      }
+      return audio;
+  }, []);
+
+  const stopAllAudioElements = useCallback(() => {
+      soundGenRef.current += 1;
+      audioElementsRef.current.forEach((audio) => {
+          try {
+              audio.pause();
+          } catch {
+              // ignore
+          }
+      });
+  }, []);
+
+  const stopAudio = useCallback(() => {
+      stopAllAudioElements();
+      setIsSoundPlaying(false);
+      setSoundLoading(null);
+      setSoundTimerDuration(null);
+      setSoundTimeLeft(0);
+      setSoundError(null);
+  }, [stopAllAudioElements]);
+
+  const startSingleAudioElement = useCallback(async (sound: SoundType, layerVol: number, generation: number): Promise<boolean> => {
+      const audio = getOrCreateAudio(sound);
+      audio.loop = true;
+      audio.volume = getAdjustedVolume(soundVolumeRef.current, sound, layerVol);
+
+      if (audio.readyState < 3) {
+          setSoundLoading(sound);
+      }
+
+      try {
+          await audio.play();
+          if (soundGenRef.current !== generation) {
+              audio.pause();
+              return false;
+          }
+          setSoundLoading(prev => (prev === sound ? null : prev));
+          setSoundError(null);
+          return true;
+      } catch (err: any) {
+          if (soundGenRef.current !== generation) return false;
+          setSoundLoading(prev => (prev === sound ? null : prev));
+          if (err?.name !== 'AbortError') {
+              console.error('Audio playback error:', sound, err);
+              setSoundError(sound);
+          }
+          return false;
+      }
+  }, [getOrCreateAudio]);
+
+  const setSoundVolume = useCallback((v: number) => {
+      const clamped = Math.max(0, Math.min(1, v));
+      setSoundVolumeState(clamped);
+      soundVolumeRef.current = clamped;
+      try { localStorage.setItem('mindflow_sound_volume', String(clamped)); } catch {}
+
+      const layers = activeSoundsRef.current;
+      (Object.keys(layers) as SoundType[]).forEach((sound) => {
+          const audio = audioElementsRef.current.get(sound);
+          const layerVol = layers[sound];
+          if (audio && layerVol !== undefined) {
+              audio.volume = getAdjustedVolume(clamped, sound, layerVol);
+          }
+      });
+  }, []);
+
+  const setLayerVolume = useCallback((sound: SoundType, vol: number) => {
+      const clamped = Math.max(0.05, Math.min(1, vol));
+      setActiveSounds(prev => {
+          if (prev[sound] === undefined) return prev;
+          return { ...prev, [sound]: clamped };
+      });
+      const audio = audioElementsRef.current.get(sound);
+      if (audio) {
+          audio.volume = getAdjustedVolume(soundVolumeRef.current, sound, clamped);
+      }
+  }, []);
+
+  const playSound = useCallback((sound: SoundType) => {
+      setSoundError(null);
+
+      if (isMixModeRef.current) {
+          const currentLayers = { ...activeSoundsRef.current };
+          const isCurrentlyActive = currentLayers[sound] !== undefined && isSoundPlayingRef.current;
+
+          if (isCurrentlyActive) {
+              const audio = audioElementsRef.current.get(sound);
+              if (audio) audio.pause();
+              delete currentLayers[sound];
+              const remaining = Object.keys(currentLayers) as SoundType[];
+              setActiveSounds(currentLayers);
+              if (remaining.length === 0) {
+                  setIsSoundPlaying(false);
+                  setSoundLoading(null);
+              } else if (currentSoundRef.current === sound) {
+                  setCurrentSound(remaining[0]);
+              }
+              return;
+          }
+
+          // Limit mix to 4 concurrent sounds for performance & clarity
+          const existingKeys = Object.keys(currentLayers) as SoundType[];
+          if (existingKeys.length >= 4 && currentLayers[sound] === undefined) {
+              const oldest = existingKeys[0];
+              const oldestAudio = audioElementsRef.current.get(oldest);
+              if (oldestAudio) oldestAudio.pause();
+              delete currentLayers[oldest];
+          }
+
+          const layerVol = existingKeys.length === 0 ? 1 : 0.7;
+          const nextLayers = { ...currentLayers, [sound]: layerVol };
+          setCurrentSound(sound);
+          try { localStorage.setItem('mindflow_current_sound', sound); } catch {}
+          setActiveSounds(nextLayers);
+          setIsSoundPlaying(true);
+
+          const gen = soundGenRef.current;
+          // Ensure any previously paused layers in the mix are also playing
+          const toStart = isSoundPlayingRef.current
+              ? [[sound, layerVol] as [SoundType, number]]
+              : (Object.entries(nextLayers) as [SoundType, number][]);
+
+          Promise.all(toStart.map(([s, lv]) => startSingleAudioElement(s, lv, gen))).then((results) => {
+              if (soundGenRef.current !== gen) return;
+              if (results.every(ok => !ok)) {
+                  setIsSoundPlaying(false);
+              } else {
+                  updateUserStats(5, ['sound_engineer']);
+              }
+          });
+          return;
+      }
+
+      // Single sound mode
+      if (sound === currentSoundRef.current && isSoundPlayingRef.current) {
+          stopAudio();
+          return;
+      }
+
+      stopAllAudioElements();
+      const gen = soundGenRef.current;
+
+      setCurrentSound(sound);
+      try { localStorage.setItem('mindflow_current_sound', sound); } catch {}
+      setActiveSounds({ [sound]: 1 });
+      setIsSoundPlaying(true);
+
+      startSingleAudioElement(sound, 1, gen).then((ok) => {
+          if (soundGenRef.current !== gen) return;
+          if (!ok) {
+              setIsSoundPlaying(false);
+              setActiveSounds({});
+          } else {
+              updateUserStats(5, ['sound_engineer']);
+          }
+      });
+  }, [startSingleAudioElement, stopAllAudioElements, stopAudio, updateUserStats]);
+
+  const toggleSound = useCallback(() => {
+      if (isSoundPlayingRef.current) {
+          stopAllAudioElements();
+          setIsSoundPlaying(false);
+          setSoundLoading(null);
+          return;
+      }
+
+      const layers = activeSoundsRef.current;
+      const layerEntries = Object.entries(layers) as [SoundType, number][];
+
+      if (layerEntries.length > 0 && isMixModeRef.current) {
+          setSoundError(null);
+          const gen = ++soundGenRef.current;
+          setIsSoundPlaying(true);
+          Promise.all(layerEntries.map(([s, lv]) => startSingleAudioElement(s, lv, gen))).then((results) => {
+              if (soundGenRef.current !== gen) return;
+              if (results.every(ok => !ok)) {
+                  setIsSoundPlaying(false);
+              }
+          });
+      } else {
+          playSound(currentSoundRef.current);
+      }
+  }, [playSound, startSingleAudioElement, stopAllAudioElements]);
+
+  const applySoundPreset = useCallback((presetSounds: Partial<Record<SoundType, number>>) => {
+      const entries = Object.entries(presetSounds) as [SoundType, number][];
+      if (entries.length === 0) return;
+
+      stopAllAudioElements();
+      const gen = soundGenRef.current;
+
+      setIsMixMode(true);
+      isMixModeRef.current = true;
+      setCurrentSound(entries[0][0]);
+      try { localStorage.setItem('mindflow_current_sound', entries[0][0]); } catch {}
+      setActiveSounds(presetSounds);
+      setIsSoundPlaying(true);
+      setSoundError(null);
+
+      Promise.all(entries.map(([s, lv]) => startSingleAudioElement(s, lv, gen))).then((results) => {
+          if (soundGenRef.current !== gen) return;
+          if (results.every(ok => !ok)) {
+              setIsSoundPlaying(false);
+          } else {
+              updateUserStats(5, ['sound_engineer']);
+          }
+      });
+  }, [startSingleAudioElement, stopAllAudioElements, updateUserStats]);
+
+  // Sound Sleep Timer Effect
+  useEffect(() => {
+      if (soundSleepTimerRef.current) {
+          clearInterval(soundSleepTimerRef.current);
+          soundSleepTimerRef.current = null;
+      }
+      if (soundTimerDuration && isSoundPlaying) {
+          setSoundTimeLeft(soundTimerDuration * 60);
+          soundSleepTimerRef.current = setInterval(() => {
+              setSoundTimeLeft(prev => {
+                  if (prev <= 1) {
+                      stopAudio();
+                      return 0;
+                  }
+                  return prev - 1;
+              });
+          }, 1000);
+      } else if (!soundTimerDuration) {
+          setSoundTimeLeft(0);
+      }
+      return () => {
+          if (soundSleepTimerRef.current) {
+              clearInterval(soundSleepTimerRef.current);
+              soundSleepTimerRef.current = null;
+          }
+      };
+  }, [soundTimerDuration, isSoundPlaying, stopAudio]);
+
+  // Cleanup audio on provider unmount
+  useEffect(() => {
+      return () => {
+          audioElementsRef.current.forEach((audio) => {
+              try {
+                  audio.pause();
+                  audio.src = '';
+              } catch {}
+          });
+          audioElementsRef.current.clear();
+      };
+  }, []);
+
+  // Load Data on Mount/User Change
+  useEffect(() => {
+    if (user) {
+        setTasks(dbService.getTasks(user.id));
+        setTests(dbService.getTests(user.id));
+        setProjects(dbService.getProjects(user.id));
+        setSessions(dbService.getSessions(user.id));
+        setChatSessions(dbService.getChatSessions(user.id));
+        
+        const savedSettings = localStorage.getItem(`settings_${user.id}`);
+        if (savedSettings) {
+            try {
+                const parsed = JSON.parse(savedSettings);
+                setSettings(prev => ({ ...prev, ...parsed }));
+                setTimer(prev => prev.isActive ? prev : {
+                    ...prev,
+                    timeLeft: (parsed.focusDuration || 25) * 60
+                });
+            } catch {}
+        }
+    } else {
+        setTasks([]); setTests([]); setProjects([]); setSessions([]);
+        stopAudio();
+        setIsSoundMenuOpen(false);
+    }
+  }, [user, stopAudio]);
+
+  // Apply Theme Side Effect
+  useEffect(() => {
+      if (settings.theme === 'light') {
+          document.body.classList.add('light-mode');
+      } else {
+          document.body.classList.remove('light-mode');
+      }
+  }, [settings.theme]);
+
+  // Sync Chat History
+  useEffect(() => {
+      if (user && currentChatSessionId) {
+          setCurrentChatHistory(dbService.getChatHistory(user.id, currentChatSessionId));
+          currentChatSessionIdRef.current = currentChatSessionId;
+      } else {
+          setCurrentChatHistory([]);
+          currentChatSessionIdRef.current = null;
+      }
+  }, [currentChatSessionId, user]);
+
+  // --- STATS CALCULATION & PASSIVE BADGES ---
+  useEffect(() => {
+      if (!user) return;
+
+      const completedSessions = sessions.filter(s => s.completed);
+      const totalSessions = completedSessions.length;
+      const totalMinutes = completedSessions.reduce((acc, s) => acc + (Number(s.durationMinutes) || 0), 0);
+      const lastTs = completedSessions.length > 0 ? Math.max(...completedSessions.map(s => s.timestamp || 0)) : 0;
+
+      // Streak Calculation
+      const uniqueDates = Array.from(new Set(completedSessions.map(s => s.date))).sort();
+      let streak = 0;
+      const today = getLocalDate();
+      const yesterday = addDaysToLocalDate(today, -1);
+
+      const lastDate = uniqueDates[uniqueDates.length - 1];
+      
+      if (lastDate && (lastDate === today || lastDate === yesterday)) {
+          streak = 1;
+          for (let i = uniqueDates.length - 1; i > 0; i--) {
+              const current = new Date(uniqueDates[i] as string);
+              const prev = new Date(uniqueDates[i-1] as string);
+              const diffTime = Math.abs(current.getTime() - prev.getTime());
+              const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24)); 
+              
+              if (diffDays === 1) streak++;
+              else break;
+          }
+      }
+
+      // --- DYNAMIC BURNOUT & ENERGY SIMULATION ---
+      const todaySessions = completedSessions.filter(s => s.date === today);
+      const sortedSessions = [...todaySessions].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+      
+      let currentLoad = 0;
+      let lastEnd = 0;
+
+      sortedSessions.forEach(s => {
+          const duration = Number(s.durationMinutes) || 0;
+          const finish = s.timestamp || 0;
+          const start = finish - (duration * 60 * 1000); 
+          
+          if (lastEnd > 0 && start > lastEnd) {
+              const gapMins = (start - lastEnd) / (1000 * 60);
+              const recovery = gapMins * 1.25;
+              currentLoad = Math.max(0, currentLoad - recovery);
+          }
+          
+          const effectiveDuration = Math.min(duration, 180); 
+          currentLoad += effectiveDuration;
+          lastEnd = finish;
+      });
+
+      if (lastEnd > 0) {
+          const gapSinceLast = Math.max(0, (now - lastEnd) / (1000 * 60));
+          const recovery = gapSinceLast * 1.25;
+          currentLoad = Math.max(0, currentLoad - recovery);
+      }
+
+      let burnoutRisk: StudyDNA['burnoutRisk'] = 'Low';
+      if (currentLoad >= 300) burnoutRisk = 'Critical';
+      else if (currentLoad >= 180) burnoutRisk = 'High';
+      else if (currentLoad >= 90) burnoutRisk = 'Moderate';
+
+      let computedEnergy = 100 - (currentLoad * 0.3) + (streak * 2);
+      computedEnergy = Math.max(5, Math.min(100, computedEnergy));
+
+      // MEMORY DECAY
+      const hoursSinceLastActivity = lastTs > 0 ? Math.max(0, (now - lastTs) / (1000 * 60 * 60)) : 0;
+      let memoryHealth = 100;
+      if (completedSessions.length > 0) {
+          memoryHealth = Math.max(0, 100 - (hoursSinceLastActivity * 2)); 
+          if (streak > 5) memoryHealth += 20;
+          memoryHealth = Math.min(100, memoryHealth);
+      }
+
+      const relevantTasks = tasks.filter(t => {
+          if (t.completed) return true; 
+          if (!t.date || t.date === 'null') return true; 
+          return t.date <= today; 
+      });
+
+      const completedTasksCount = relevantTasks.filter(t => t.completed).length;
+      const totalTasks = relevantTasks.length;
+      
+      const taskRatio = totalTasks > 0 ? (completedTasksCount / totalTasks) * 100 : (totalSessions > 0 ? 80 : 0);
+      const streakBonus = Math.min(20, streak * 5);
+      let disciplineScore = Math.round((taskRatio * 0.8) + streakBonus);
+      disciplineScore = Math.min(100, disciplineScore);
+
+      // GRADE CALCULATION
+      const gradedTests = tests.filter(t => ((t.grade !== undefined && t.grade !== null) || t.cumLaude) && t.type !== 'simulation');
+      
+      let weightedSum = 0;
+      let totalWeights = 0;
+      let highGradesCount = 0;
+      
+      gradedTests.forEach(t => {
+          const max = Number(t.maxScore) && Number(t.maxScore) > 0 ? Number(t.maxScore) : 30;
+          let gradeVal = 0;
+
+          if (t.cumLaude) {
+              gradeVal = max;
+          } else if (t.grade !== undefined && t.grade !== null) {
+              gradeVal = Number(t.grade);
+          }
+
+          const normalizedGrade = (gradeVal / max) * 30;
+          if (normalizedGrade >= 25) highGradesCount++;
+
+          const weight = Number(t.cfu) || 6; 
+          weightedSum += normalizedGrade * weight;
+          totalWeights += weight;
+      });
+
+      const averageGrade = totalWeights > 0 ? weightedSum / totalWeights : 0;
+
+      // EFFICIENCY CALCULATION
+      const avgEfficiencyRating = totalSessions > 0 
+          ? completedSessions.reduce((acc, s) => acc + (s.postSession?.efficiencyRating || 0), 0) / totalSessions
+          : 0;
+      const efficiencyScore = Math.round(avgEfficiencyRating * 10); 
+
+      const dna: StudyDNA = {
+          chronotype: 'Undetermined',
+          averageSessionDuration: totalSessions > 0 ? Math.round(totalMinutes / totalSessions) : 0,
+          learningStyle: 'Mixed',
+          burnoutRisk: burnoutRisk,
+          memoryHealth: Math.round(memoryHealth),
+          metrics: {
+              attention: Math.min(100, efficiencyScore),
+              memory: Math.min(100, (gradedTests.length > 0 ? (averageGrade / 30) * 100 : 70)),
+              energy: Math.round(computedEnergy),
+              consistency: Math.min(100, streak * 10 + (totalSessions > 0 ? 50 : 0)),
+              efficiency: efficiencyScore
+          }
+      };
+
+      const morningSessions = completedSessions.filter(s => {
+          if (!s.timestamp) return false;
+          const h = new Date(s.timestamp).getHours();
+          return h >= 5 && h < 12;
+      }).length;
+      const nightSessions = completedSessions.filter(s => {
+          if (!s.timestamp) return false;
+          const h = new Date(s.timestamp).getHours();
+          return h >= 21 || h < 4;
+      }).length;
+
+      if (totalSessions > 5) {
+          if (morningSessions > totalSessions * 0.4) dna.chronotype = 'Morning Lark';
+          else if (nightSessions > totalSessions * 0.4) dna.chronotype = 'Night Owl';
+          else dna.chronotype = 'Afternoon Power';
+      }
+
+      setStats({
+          focusScore: Math.min(100, Math.round(dna.averageSessionDuration / 45 * 100)),
+          disciplineScore,
+          efficiencyScore, 
+          dedicationScore: Math.min(100, totalMinutes / 60),
+          totalStudyMinutes: totalMinutes,
+          averageGrade,
+          streak,
+          dna
+      });
+
+      const hasBadge = (id: string) => user.badges.some(b => b.id === id);
+      const badgesToAward: string[] = [];
+
+      if (streak >= 3 && !hasBadge('consistency_king')) badgesToAward.push('consistency_king');
+      if (streak >= 7 && !hasBadge('week_streak')) badgesToAward.push('week_streak');
+      if (streak >= 30 && !hasBadge('month_streak')) badgesToAward.push('month_streak');
+
+      if (totalSessions >= 3 && !hasBadge('deep_diver')) badgesToAward.push('deep_diver');
+      if (totalSessions >= 100 && !hasBadge('session_centurion')) badgesToAward.push('session_centurion');
+      if (totalMinutes >= 300 && !hasBadge('focus_monk')) badgesToAward.push('focus_monk'); 
+      if (totalMinutes >= 1440 && !hasBadge('library_legend')) badgesToAward.push('library_legend'); 
+      if (totalMinutes >= 6000 && !hasBadge('centenarian')) badgesToAward.push('centenarian'); 
+
+      const allCompletedTasks = tasks.filter(t => t.completed).length;
+      if (allCompletedTasks >= 5 && !hasBadge('task_master')) badgesToAward.push('task_master');
+      if (allCompletedTasks >= 20 && !hasBadge('task_warrior')) badgesToAward.push('task_warrior');
+      if (allCompletedTasks >= 100 && !hasBadge('task_titan')) badgesToAward.push('task_titan');
+      
+      const activeTasksTotal = tasks.filter(t => !t.completed).length;
+      if (activeTasksTotal >= 50 && !hasBadge('task_hoarder')) badgesToAward.push('task_hoarder');
+      if (activeTasksTotal === 0 && tasks.length > 10 && !hasBadge('minimalist')) badgesToAward.push('minimalist');
+      if (activeTasksTotal === 0 && tasks.length > 20 && !hasBadge('completionist')) badgesToAward.push('completionist');
+
+      if (projects.length >= 1 && !hasBadge('project_manager')) badgesToAward.push('project_manager');
+      if (projects.length >= 5 && !hasBadge('project_ceo')) badgesToAward.push('project_ceo');
+      if (projects.length >= 10 && !hasBadge('architect')) badgesToAward.push('architect');
+      
+      const completedProjects = projects.filter(p => p.completed).length;
+      if (completedProjects >= 3 && !hasBadge('project_finisher')) badgesToAward.push('project_finisher');
+
+      if (tests.length >= 3 && !hasBadge('polymath')) badgesToAward.push('polymath');
+      if (tests.length >= 10 && !hasBadge('exam_slayer')) badgesToAward.push('exam_slayer');
+      
+      if (highGradesCount >= 1 && !hasBadge('top_grade')) badgesToAward.push('top_grade');
+      if (highGradesCount >= 5 && !hasBadge('grade_hunter')) badgesToAward.push('grade_hunter');
+
+      if (user.level >= 5 && !hasBadge('scholar_apprentice')) badgesToAward.push('scholar_apprentice');
+      if (user.level >= 10 && !hasBadge('scholar_supreme')) badgesToAward.push('scholar_supreme');
+      if (user.level >= 20 && !hasBadge('scholar_master')) badgesToAward.push('scholar_master');
+      if (user.level >= 50 && !hasBadge('scholar_grandmaster')) badgesToAward.push('scholar_grandmaster');
+
+      if (badgesToAward.length > 0) {
+          updateUserStats(badgesToAward.length * 10, badgesToAward);
+      }
+
+  }, [tasks, sessions, tests, user, projects, updateUserStats, now]);
+
+  // --- ACTIONS ---
+  const t = useCallback((key: string) => {
+      const keys = key.split('.');
+      let val: any = translations[settings.language];
+      for (const k of keys) {
+          val = val?.[k];
+      }
+      if (val !== undefined && val !== null) return val;
+      let fallback: any = translations['it'];
+      for (const k of keys) {
+          fallback = fallback?.[k];
+      }
+      if (fallback !== undefined && fallback !== null) return fallback;
+      let enFallback: any = translations['en'];
+      for (const k of keys) {
+          enFallback = enFallback?.[k];
+      }
+      return enFallback || key;
+  }, [settings.language]);
+
+  const updateSettings = useCallback((updates: Partial<AppSettings>) => {
+      setSettings(prev => {
+          const next = { ...prev, ...updates };
+          if (user) localStorage.setItem(`settings_${user.id}`, JSON.stringify(next));
+          // Keep idle timer synced with updated durations
+          if (updates.focusDuration !== undefined || updates.shortBreakDuration !== undefined || updates.longBreakDuration !== undefined) {
+              setTimer(curr => {
+                  if (curr.isActive) return curr;
+                  const dur = curr.mode === 'focus'
+                      ? next.focusDuration
+                      : curr.mode === 'shortBreak'
+                          ? next.shortBreakDuration
+                          : next.longBreakDuration;
+                  return { ...curr, timeLeft: dur * 60, endTime: undefined };
+              });
+          }
+          return next;
+      });
+  }, [user]);
+
+  const importDatabase = (sql: string) => dbService.importFromSQL(sql);
+  const compressDatabase = () => dbService.compressDatabase();
+  const getStorageUsage = () => dbService.getStorageUsage();
+
+  const addTasks = useCallback((newTasks: Task[]) => {
+      if(!user) return;
+      const sanitized = newTasks.map(t => ({
+          ...t,
+          date: t.date && t.date !== 'null' ? normalizeDate(t.date) : getLocalDate()
+      }));
+      const current = dbService.getTasks(user.id);
+      const next = [...current, ...sanitized];
+      dbService.setTasks(user.id, next);
+      setTasks(next);
+  }, [user]);
+  const addTask = useCallback((task: Task) => addTasks([task]), [addTasks]);
+  const batchUpdateTasks = useCallback((updates: { id: string, changes: Partial<Task> }[]) => {
+      if(!user) return;
+      const current = dbService.getTasks(user.id);
+      const newTasks = current.map(t => {
+          const update = updates.find(u => u.id === t.id);
+          if (!update) return t;
+          const nextChanges = { ...update.changes };
+          if (nextChanges.date && nextChanges.date !== 'null') {
+              nextChanges.date = normalizeDate(nextChanges.date);
+          }
+          return { ...t, ...nextChanges };
+      });
+      dbService.setTasks(user.id, newTasks);
+      setTasks(newTasks);
+  }, [user]);
+  const updateTaskTitle = useCallback((id: string, title: string) => batchUpdateTasks([{ id, changes: { title } }]), [batchUpdateTasks]);
+  const updateTaskPriority = useCallback((id: string, priority: any) => batchUpdateTasks([{ id, changes: { priority } }]), [batchUpdateTasks]);
+  const updateTaskDate = useCallback((id: string, date: string) => batchUpdateTasks([{ id, changes: { date } }]), [batchUpdateTasks]);
+  const toggleTaskComplete = useCallback((id: string) => {
+      if(!user) return;
+      const current = dbService.getTasks(user.id);
+      const task = current.find(t => t.id === id);
+      if(task) batchUpdateTasks([{ id, changes: { completed: !task.completed } }]);
+  }, [user, batchUpdateTasks]);
+  const deleteTask = useCallback((id: string) => {
+      if(!user) return;
+      const current = dbService.getTasks(user.id);
+      const newTasks = current.filter(t => t.id !== id);
+      dbService.setTasks(user.id, newTasks);
+      setTasks(newTasks);
+  }, [user]);
+  const clearCompletedTasks = useCallback(() => {
+      if(!user) return;
+      const current = dbService.getTasks(user.id);
+      const newTasks = current.filter(t => !t.completed);
+      dbService.setTasks(user.id, newTasks);
+      setTasks(newTasks);
+  }, [user]);
+  const reorderTasks = useCallback((reorderedSubset: Task[]) => {
+      if(!user) return;
+      const current = dbService.getTasks(user.id);
+      const orderMap = new Map(reorderedSubset.map((t, idx) => [t.id, idx]));
+      const mergedTasks = current.map(t =>
+          orderMap.has(t.id) ? { ...t, order: orderMap.get(t.id) } : t
+      );
+      dbService.setTasks(user.id, mergedTasks);
+      setTasks(mergedTasks);
+  }, [user]);
+
+  const addTests = useCallback((newTests: Test[]) => {
+      if(!user) return;
+      const current = dbService.getTests(user.id);
+      const next = [...current, ...newTests];
+      dbService.setTests(user.id, next);
+      setTests(next);
+  }, [user]);
+  const addTest = useCallback((test: Test) => addTests([test]), [addTests]);
+  const updateTest = useCallback((id: string, updates: Partial<Test>) => {
+      if(!user) return;
+      const current = dbService.getTests(user.id);
+      const newTests = current.map(t => t.id === id ? { ...t, ...updates } : t);
+      dbService.setTests(user.id, newTests);
+      setTests(newTests);
+  }, [user]);
+  const deleteTest = useCallback((id: string) => {
+      if(!user) return;
+      const current = dbService.getTests(user.id);
+      const newTests = current.filter(t => t.id !== id);
+      dbService.setTests(user.id, newTests);
+      setTests(newTests);
+  }, [user]);
+
+  const addProjects = useCallback((newProjs: Project[]) => {
+      if(!user) return;
+      const current = dbService.getProjects(user.id);
+      const next = [...current, ...newProjs];
+      dbService.setProjects(user.id, next);
+      setProjects(next);
+  }, [user]);
+  const addProject = useCallback((p: Project) => addProjects([p]), [addProjects]);
+  const updateProject = useCallback((id: string, updates: Partial<Project>) => {
+      if(!user) return;
+      const current = dbService.getProjects(user.id);
+      const newProjs = current.map(p => p.id === id ? { ...p, ...updates } : p);
+      dbService.setProjects(user.id, newProjs);
+      setProjects(newProjs);
+  }, [user]);
+  const deleteProject = useCallback((id: string) => {
+      if(!user) return;
+      const current = dbService.getProjects(user.id);
+      const newProjs = current.filter(p => p.id !== id);
+      dbService.setProjects(user.id, newProjs);
+      setProjects(newProjs);
+  }, [user]);
+
+  const addSession = useCallback((session: Session) => {
+      if(!user) return;
+      const current = dbService.getSessions(user.id);
+      const newSessions = [...current, session];
+      dbService.setSessions(user.id, newSessions);
+      setSessions(newSessions);
+  }, [user]);
+  const updateSession = useCallback((id: string, updates: Partial<Session>) => {
+    if(!user) return;
+    const current = dbService.getSessions(user.id);
+    const newSessions = current.map(s => s.id === id ? { ...s, ...updates } : s);
+    dbService.setSessions(user.id, newSessions);
+    setSessions(newSessions);
+  }, [user]);
+
+  // FOCUS SESSION ACTIONS
+  const toggleFocusSession = useCallback(() => {
+      setIsFocusSessionActive(prev => {
+          const next = !prev;
+          try { localStorage.setItem('mindflow_focus_session', String(next)); } catch {}
+          return next;
+      });
+  }, []);
+
+  const setFocusSessionActive = useCallback((active: boolean) => {
+      setIsFocusSessionActive(active);
+      try { localStorage.setItem('mindflow_focus_session', String(active)); } catch {}
+  }, []);
+
+  const exitFocusSession = useCallback(() => {
+      setIsFocusSessionActive(false);
+      try { localStorage.setItem('mindflow_focus_session', 'false'); } catch {}
+  }, []);
+
+  // Global Keyboard Shortcuts for Focus Session & Modals
+  useEffect(() => {
+      const handleKeyDown = (e: KeyboardEvent) => {
+          if (e.key === 'Escape') {
+              if (isSettingsOpen) {
+                  setIsSettingsOpen(false);
+                  return;
+              }
+              if (isSoundMenuOpen) {
+                  setIsSoundMenuOpen(false);
+                  return;
+              }
+              if (isFocusSessionActive) {
+                  exitFocusSession();
+              }
+          }
+          if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'f' || e.key === 'F')) {
+              e.preventDefault();
+              toggleFocusSession();
+          }
+      };
+      window.addEventListener('keydown', handleKeyDown);
+      return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isFocusSessionActive, isSettingsOpen, isSoundMenuOpen, exitFocusSession, toggleFocusSession]);
+
+  const createNewChatSession = async (title: string) => {
+      if(!user) return '';
+      const session = dbService.createChatSession(user.id, title);
+      setChatSessions(prev => [session, ...prev]);
+      setCurrentChatSessionId(session.id);
+      currentChatSessionIdRef.current = session.id;
+      return session.id;
+  };
+  const selectChatSession = (id: string) => {
+      setCurrentChatSessionId(id);
+      currentChatSessionIdRef.current = id;
+  };
+  const deleteChatSession = (id: string) => {
+      if(!user) return;
+      dbService.deleteChatSession(user.id, id);
+      setChatSessions(prev => prev.filter(s => s.id !== id));
+      if(currentChatSessionId === id) {
+          setCurrentChatSessionId(null);
+          currentChatSessionIdRef.current = null;
+      }
+  };
+  const renameChatSession = (id: string, title: string) => {
+      if(!user) return;
+      dbService.updateChatSession(user.id, id, { title });
+      setChatSessions(prev => prev.map(s => s.id === id ? { ...s, title } : s));
+  };
+  const addChatMessage = (msg: ChatMessage) => {
+      if(!user) return;
+      dbService.addChatMessage(user.id, msg);
+      
+      if(msg.sessionId === currentChatSessionIdRef.current) {
+          setCurrentChatHistory(prev => [...prev, msg]);
+      }
+      
+      if(msg.sessionId) {
+          setChatSessions(prev => {
+              const idx = prev.findIndex(s => s.id === msg.sessionId);
+              if(idx === -1) return prev;
+              const newSessions = [...prev];
+              newSessions[idx] = { ...newSessions[idx], updatedAt: Date.now() };
+              return newSessions.sort((a,b) => b.updatedAt - a.updatedAt);
+          });
+      }
+  };
+  const clearChat = () => {
+      if(!user || !currentChatSessionId) return;
+      dbService.clearSessionMessages(user.id, currentChatSessionId);
+      setCurrentChatHistory([]);
+  };
+
+  const updateDraft = useCallback((key: keyof PageDrafts, value: any) => {
+      setDrafts(prev => {
+          if (prev[key] === value) return prev;
+          return { ...prev, [key]: value };
+      });
+  }, []);
+
+  // --- DRIFT-PROOF GLOBAL TIMER LOGIC WITH WEB AUDIO CHIME & NOTIFICATIONS ---
+  const sendGlobalNotification = useCallback((title: string, body: string) => {
+     if (settings.notifications && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        new Notification(title, { body, icon: '/favicon.ico' });
+     }
+  }, [settings.notifications]);
+
+  // Prevent accidental close when Global Timer is running
+  useEffect(() => {
+      const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+          if (timer.isActive) {
+              e.preventDefault();
+              e.returnValue = '';
+          }
+      };
+      
+      if (timer.isActive) {
+          window.addEventListener('beforeunload', handleBeforeUnload);
+      }
+      
+      return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [timer.isActive]);
+
+  useEffect(() => {
+      if (!timer.isActive || !timer.endTime) return;
+
+      const interval = setInterval(() => {
+          const remaining = Math.max(0, Math.ceil((timer.endTime! - Date.now()) / 1000));
+          if (remaining <= 0) {
+              clearInterval(interval);
+              if (settings.notifications) {
+                  playTimerChime(timer.mode === 'focus' ? 'focus' : 'break');
+              }
+              sendGlobalNotification(t('nav.timer'), t('activeSession.focus') + " " + t('common.completed'));
+              
+              if (timer.mode === 'focus') {
+                  const duration = settings.focusDuration;
+                  const newSession: Session = {
+                      id: generateId(),
+                      title: "Quick Focus",
+                      date: getLocalDate(),
+                      durationMinutes: duration,
+                      completed: true,
+                      timestamp: Date.now(),
+                      preSession: { method: 'Timer', when: new Date().toLocaleTimeString(), why: 'Quick Focus' },
+                      postSession: { certainty: 'Definite', efficiencyRating: 8 }
+                  };
+                  addSession(newSession);
+                  updateUserStats(Math.max(10, duration * 2));
+              }
+
+              setTimer(prev => ({ ...prev, isActive: false, timeLeft: 0, endTime: undefined }));
+          } else {
+              setTimer(prev => (prev.timeLeft === remaining ? prev : { ...prev, timeLeft: remaining }));
+          }
+      }, 250);
+
+      return () => clearInterval(interval);
+  }, [timer.isActive, timer.endTime, timer.mode, settings, addSession, updateUserStats, t, sendGlobalNotification]);
+
+  const toggleTimer = useCallback(() => {
+      if (typeof Notification !== 'undefined' && Notification.permission !== 'granted' && Notification.permission !== 'denied') {
+          Notification.requestPermission().catch(() => {});
+      }
+      setTimer(prev => {
+          if (prev.isActive) {
+              return { ...prev, isActive: false, endTime: undefined };
+          }
+          const dur = prev.mode === 'focus' ? settings.focusDuration : prev.mode === 'shortBreak' ? settings.shortBreakDuration : settings.longBreakDuration;
+          const secondsToRun = prev.timeLeft > 0 ? prev.timeLeft : dur * 60;
+          return {
+              ...prev,
+              isActive: true,
+              timeLeft: secondsToRun,
+              endTime: Date.now() + secondsToRun * 1000
+          };
+      });
+  }, [settings.focusDuration, settings.shortBreakDuration, settings.longBreakDuration]);
+
+  const resetTimer = useCallback(() => setTimer(prev => {
+      const dur = prev.mode === 'focus' ? settings.focusDuration : prev.mode === 'shortBreak' ? settings.shortBreakDuration : settings.longBreakDuration;
+      return { ...prev, isActive: false, timeLeft: dur * 60, endTime: undefined };
+  }), [settings.focusDuration, settings.shortBreakDuration, settings.longBreakDuration]);
+
+  const addMinutesToTimer = useCallback((minutes: number) => {
+      const deltaSeconds = minutes * 60;
+      setTimer(prev => {
+          const nextTime = Math.max(60, prev.timeLeft + deltaSeconds);
+          return {
+              ...prev,
+              timeLeft: nextTime,
+              endTime: prev.isActive ? Date.now() + nextTime * 1000 : undefined
+          };
+      });
+  }, []);
+
+  const setTimerMode = useCallback((mode: 'focus' | 'shortBreak' | 'longBreak') => {
+      const dur = mode === 'focus' ? settings.focusDuration : mode === 'shortBreak' ? settings.shortBreakDuration : settings.longBreakDuration;
+      setTimer(prev => ({ ...prev, mode, isActive: false, timeLeft: dur * 60, endTime: undefined }));
+  }, [settings.focusDuration, settings.shortBreakDuration, settings.longBreakDuration]);
+
+  const setTimerVisibility = useCallback((isVisible: boolean) => setTimer(prev => ({ ...prev, isVisible })), []);
+
+  const getAllBadges = () => {
+      const all: Badge[] = [];
+      const lang = translations[settings.language]?.achievements || translations['en'].achievements;
+      const en = translations['en'].achievements;
+      Object.keys(en).forEach(key => {
+          const icon = BADGE_ICONS[key] || '🏆';
+          const entry = (lang as any)[key] || (en as any)[key];
+          all.push({ id: key, name: entry.name, description: entry.desc, icon });
+      });
+      return all;
+  };
+  const triggerEasterEgg = (id: string) => {
+      if(user && !user.badges.some(b => b.id === id)) updateUserStats(50, [id]);
+  };
+  const markBrainstormUsed = () => {
+      if(user && !user.badges.some(b => b.id === 'planner_elite')) updateUserStats(20, ['planner_elite']);
+  };
+
+  // Memoize StudyContext Value to prevent re-renders when Timer updates
+  const studyValue = useMemo(() => ({
+      tasks, tests, projects, sessions, stats,
+      addTasks, addTask, updateTaskTitle, updateTaskPriority, updateTaskDate, toggleTaskComplete, deleteTask, clearCompletedTasks, batchUpdateTasks, reorderTasks,
+      addTests, addTest, updateTest, deleteTest,
+      addProjects, addProject, updateProject, deleteProject,
+      addSession, updateSession,
+      isFocusSessionActive, toggleFocusSession, setFocusSessionActive, exitFocusSession,
+      chatSessions, currentChatSessionId, currentChatHistory, createNewChatSession, selectChatSession, deleteChatSession, renameChatSession, addChatMessage, clearChat,
+      settings, updateSettings, isSettingsOpen, setIsSettingsOpen, importDatabase, compressDatabase, getStorageUsage,
+      drafts, updateDraft,
+      isSoundMenuOpen, setIsSoundMenuOpen, currentSound, setCurrentSound, isSoundPlaying, setIsSoundPlaying,
+      activeSounds, isMixMode, setIsMixMode, soundVolume, setSoundVolume, soundLoading, soundError,
+      soundTimerDuration, soundTimeLeft, setSoundTimerDuration,
+      playSound, toggleSound, setLayerVolume, applySoundPreset, stopAudio,
+      getAllBadges, triggerEasterEgg, markBrainstormUsed,
+      t
+  }), [
+      tasks, tests, projects, sessions, isFocusSessionActive, stats, chatSessions, currentChatSessionId, currentChatHistory, settings, isSettingsOpen, drafts, 
+      isSoundMenuOpen, currentSound, isSoundPlaying, activeSounds, isMixMode, soundVolume, soundLoading, soundError, soundTimerDuration, soundTimeLeft,
+      user, settings.language,
+      addTasks, addTask, updateTaskTitle, updateTaskPriority, updateTaskDate, toggleTaskComplete, deleteTask, clearCompletedTasks, batchUpdateTasks, reorderTasks,
+      addTests, addTest, updateTest, deleteTest,
+      addProjects, addProject, updateProject, deleteProject,
+      addSession, updateSession,
+      toggleFocusSession, setFocusSessionActive, exitFocusSession,
+      updateSettings, updateDraft,
+      setSoundVolume, playSound, toggleSound, setLayerVolume, applySoundPreset, stopAudio, t
+  ]);
+
+  const timerValue = useMemo(() => ({
+      timer, setTimerVisibility, toggleTimer, resetTimer, addMinutesToTimer, setTimerMode
+  }), [timer, setTimerVisibility, toggleTimer, resetTimer, addMinutesToTimer, setTimerMode]);
+
+  return (
+    <StudyContext.Provider value={studyValue}>
+      <TimerContext.Provider value={timerValue}>
+        {children}
+      </TimerContext.Provider>
+    </StudyContext.Provider>
+  );
+};
+
+export const useStudy = () => {
+  const context = useContext(StudyContext);
+  if (context === undefined) {
+    throw new Error('useStudy must be used within a StudyProvider');
+  }
+  return context;
+};
+
+export const useTimer = () => {
+  const context = useContext(TimerContext);
+  if (context === undefined) {
+    throw new Error('useTimer must be used within a StudyProvider');
+  }
+  return context;
+};

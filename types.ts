@@ -1,0 +1,173 @@
+
+export interface Task {
+  id: string;
+  title: string;
+  completed: boolean;
+  date?: string; // YYYY-MM-DD
+  projectId?: string;
+  priority?: 'low' | 'medium' | 'high';
+  order?: number; // For drag and drop positioning
+}
+
+export interface Test {
+  id: string;
+  title: string;
+  date: string; // YYYY-MM-DD
+  subject?: string;
+  grade?: number; // Actual grade achieved
+  cumLaude?: boolean; // 30 e Lode support
+  maxScore?: number; // Default 30, can be 15, 24, 100 etc.
+  cfu?: number; // University Credits (or weight), default 6
+  readiness?: number; // 1-10 self-assessment of preparedness
+  type?: 'real' | 'simulation'; // New field to distinguish exam types
+}
+
+export interface Project {
+  id: string;
+  title: string;
+  deadline: string;
+  tasks: Task[];
+  completed?: boolean; // Track if the project is archived/done
+  description?: string; // Detailed notes
+}
+
+export interface Session {
+  id: string;
+  testId?: string; // Linked to a test (Retrospective Revision)
+  taskId?: string; // Linked to a specific task
+  title: string;
+  date: string; // Scheduled date
+  completed: boolean;
+  durationMinutes: number;
+  timestamp?: number; // Exact time of completion for DNA analysis
+  distractions?: string[]; // Parking Lot items captured during session
+  learningOutcome?: string; // Stored output from Feynman/Active Recall methods
+  
+  // Justin Sung's Visual Process Mapping Data
+  preSession?: {
+    when: string;
+    method: string;
+    why: string;
+  };
+  postSession?: {
+    certainty: 'Definite' | 'Maybe' | 'Not sure' | 'Definitely not';
+    efficiencyRating: number; // 1-10
+  };
+}
+
+export interface Attachment {
+  mimeType: string;
+  data: string; // Base64 string
+  fileName?: string;
+}
+
+export interface ChatSession {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ChatMessage {
+  role: 'user' | 'model';
+  text: string;
+  timestamp: number;
+  attachments?: Attachment[];
+  sessionId?: string; // New field to link to a session
+}
+
+export interface StudyDNA {
+  chronotype: 'Morning Lark' | 'Night Owl' | 'Afternoon Power' | 'Undetermined';
+  averageSessionDuration: number;
+  learningStyle: string; // inferred from methods used
+  burnoutRisk: 'Low' | 'Moderate' | 'High' | 'Critical';
+  memoryHealth: number; // 0-100%
+  // New computed metrics for Radar Chart (0-100)
+  metrics: {
+    attention: number;
+    memory: number;
+    energy: number;
+    consistency: number;
+    efficiency: number;
+  }
+}
+
+export type Stats = {
+  focusScore: number;
+  disciplineScore: number;
+  efficiencyScore: number;
+  dedicationScore: number;
+  totalStudyMinutes: number; // Added field
+  averageGrade: number; // New metric (Weighted Average / 30 scaled)
+  streak: number;
+  dna: StudyDNA;
+};
+
+// Gamification & Auth Types
+export interface Badge {
+  id: string;
+  name: string;
+  description: string;
+  icon: string; // Lucide icon name or emoji
+  unlockedAt?: string;
+  secret?: boolean; // For easter eggs
+}
+
+export interface User {
+  id: string;
+  name: string;
+  email: string;
+  avatar?: string;
+  xp: number;
+  level: number;
+  badges: Badge[];
+}
+
+// Global App State Types
+export interface TimerState {
+  isActive: boolean;
+  timeLeft: number; // seconds
+  isVisible: boolean;
+  mode: 'focus' | 'shortBreak' | 'longBreak';
+  endTime?: number; // Timestamp for drift-proof calculation
+}
+
+export interface AppSettings {
+  theme: 'dark' | 'light';
+  language: 'en' | 'it';
+  notifications: boolean;
+  // New Settings
+  focusDuration: number; // minutes
+  shortBreakDuration: number; // minutes
+  longBreakDuration: number; // minutes
+}
+
+export interface PageDrafts {
+  brainstormInput: string;
+  chatInput: string;
+  cardStudyCards: { front: string; back: string }[];
+}
+
+export type SoundType =
+  | 'people' | 'rainWindow' | 'city' | 'night' | 'forest' 
+  | 'crickets' | 'birds' | 'brown' | 'softRain' | 'underwater' 
+  | 'shower' | 'fire' | 'space' | 'waves' | 'electric';
+
+// Quiz Types
+export interface QuizQuestion {
+  id: number;
+  type: 'multiple_choice' | 'open_ended';
+  question: string;
+  options?: string[]; // Only for MC
+}
+
+export interface QuizEvaluation {
+  score: number; // 0-30
+  overallFeedback: string;
+  corrections: {
+    questionId: number;
+    isCorrect: boolean;
+    feedback: string;
+    correctAnswer?: string;
+  }[];
+}

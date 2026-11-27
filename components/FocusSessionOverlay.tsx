@@ -1,0 +1,373 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { useStudy, useTimer, generateId, getLocalDate } from '../context/StudyContext';
+import { SOUND_COLORS } from '../utils/soundConfig';
+import { normalizeDate } from '../utils/dateUtils';
+import {
+  Play, Pause, RotateCcw, Volume2, VolumeX, Maximize2, Minimize2, X,
+  CheckCircle2, Circle, SlidersHorizontal, Loader2, Plus, Lightbulb, ChevronDown
+} from 'lucide-react';
+
+const FocusSessionOverlay: React.FC = () => {
+  const {
+    isFocusSessionActive,
+    exitFocusSession,
+    tasks,
+    addTask,
+    toggleTaskComplete,
+    isSoundPlaying,
+    toggleSound,
+    setIsSoundMenuOpen,
+    isSoundMenuOpen,
+    currentSound,
+    activeSounds,
+    soundLoading,
+    settings,
+    t
+  } = useStudy();
+
+  const { timer, toggleTimer, resetTimer, addMinutesToTimer, setTimerMode } = useTimer();
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [isTaskMenuOpen, setIsTaskMenuOpen] = useState(false);
+  const [isNoteOpen, setIsNoteOpen] = useState(false);
+  const [quickNote, setQuickNote] = useState('');
+
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      setIsFullscreen(!!document.fullscreenElement);
+    };
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
+  }, []);
+
+  const today = getLocalDate();
+
+  const activeTasks = useMemo(() => {
+    const priorityRank = { high: 0, medium: 1, low: 2 };
+    return tasks
+      .filter(task => !task.completed && (!task.date || task.date === 'null' || normalizeDate(task.date) <= today))
+      .sort((a, b) => (priorityRank[a.priority || 'medium'] ?? 1) - (priorityRank[b.priority || 'medium'] ?? 1));
+  }, [tasks, today]);
+
+  const currentFocusTask = useMemo(() => {
+    if (selectedTaskId) {
+      const found = activeTasks.find(item => item.id === selectedTaskId);
+      if (found) return found;
+    }
+    return activeTasks[0] || null;
+  }, [activeTasks, selectedTaskId]);
+
+  if (!isFocusSessionActive) return null;
+
+  const toggleFullscreen = () => {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen().catch(() => {});
+    } else if (document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
+    }
+  };
+
+  const handleQuickNoteSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = quickNote.trim();
+    if (!text) return;
+    addTask({
+      id: generateId(),
+      title: text,
+      completed: false,
+      date: today,
+      priority: 'medium'
+    });
+    setQuickNote('');
+    setIsNoteOpen(false);
+  };
+
+  const totalModeSeconds =
+    (timer.mode === 'focus'
+      ? settings.focusDuration
+      : timer.mode === 'shortBreak'
+      ? settings.shortBreakDuration
+      : settings.longBreakDuration) * 60;
+  const progressPercent = totalModeSeconds > 0
+    ? Math.max(0, Math.min(100, ((totalModeSeconds - timer.timeLeft) / totalModeSeconds) * 100))
+    : 0;
+
+  const minutes = Math.floor(timer.timeLeft / 60);
+  const seconds = timer.timeLeft % 60;
+  const timeFormatted = `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+
+  const activeSoundColor = SOUND_COLORS[currentSound] || '#10b981';
+  const activeLayerCount = isSoundPlaying ? Object.keys(activeSounds).length : 0;
+
+  return (
+    <aside
+      aria-label="Focus Session Controls"
+      className="sticky top-3 z-50 px-4 mb-4 transition-all duration-300"
+    >
+      <div className="max-w-5xl mx-auto bg-[var(--bg-card)]/95 backdrop-blur-md border border-violet-500/30 shadow-xl shadow-black/30 rounded-2xl overflow-hidden">
+        <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-sm">
+
+          {/* Left: Focus Status & Active Task Picker */}
+          <div className="flex items-center gap-3 min-w-0 relative">
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="relative flex h-2.5 w-2.5">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-violet-400 opacity-75"></span>
+                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-violet-500"></span>
+              </span>
+              <span className="text-xs font-semibold tracking-wide uppercase font-mono text-violet-400 hidden sm:inline">
+                {t('focus.label')}
+              </span>
+            </div>
+
+            <div className="hidden md:flex items-center gap-1.5 border-l border-[var(--border)] pl-3 text-xs min-w-0 max-w-xs">
+              {currentFocusTask ? (
+                <>
+                  <button
+                    onClick={() => toggleTaskComplete(currentFocusTask.id)}
+                    className="text-[var(--text-muted)] hover:text-emerald-400 transition-colors shrink-0"
+                    title={t('focus.completeTask')}
+                  >
+                    <Circle size={14} />
+                  </button>
+                  <button
+                    onClick={() => setIsTaskMenuOpen(!isTaskMenuOpen)}
+                    className="flex items-center gap-1 text-[var(--text-main)] hover:text-violet-400 transition-colors truncate"
+                    title={t('focus.switchTask')}
+                  >
+                    <span className="truncate font-medium">{currentFocusTask.title}</span>
+                    {activeTasks.length > 1 && <ChevronDown size={12} className="shrink-0 opacity-60" />}
+                  </button>
+                </>
+              ) : (
+                <span className="text-[var(--text-muted)] flex items-center gap-1.5">
+                  <CheckCircle2 size={13} className="text-emerald-400 shrink-0" />
+                  <span className="truncate">{t('focus.noTasksLeft')}</span>
+                </span>
+              )}
+            </div>
+
+            {/* Dropdown for switching focus task */}
+            {isTaskMenuOpen && activeTasks.length > 1 && (
+              <div className="absolute left-0 top-10 w-72 bg-[var(--bg-card)] border border-[var(--border)] rounded-xl shadow-2xl p-1.5 z-[60] animate-fade-in">
+                <div className="px-2.5 py-1 text-[10px] font-mono uppercase text-[var(--text-muted)]">
+                  {t('focus.selectTask')}
+                </div>
+                <div className="max-h-48 overflow-y-auto custom-scrollbar space-y-0.5">
+                  {activeTasks.map(task => (
+                    <button
+                      key={task.id}
+                      onClick={() => {
+                        setSelectedTaskId(task.id);
+                        setIsTaskMenuOpen(false);
+                      }}
+                      className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs truncate transition-colors flex items-center justify-between gap-2 ${
+                        currentFocusTask?.id === task.id
+                          ? 'bg-violet-500/15 text-violet-300 font-semibold'
+                          : 'text-[var(--text-main)] hover:bg-[var(--bg-hover)]'
+                      }`}
+                    >
+                      <span className="truncate">{task.title}</span>
+                      {task.priority === 'high' && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0" />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Center: Minimalist Timer HUD */}
+          <div className="flex items-center gap-2 shrink-0 bg-[var(--bg-input)] border border-[var(--border)] px-3 py-1 rounded-xl">
+            <span
+              className={`font-mono text-sm md:text-base font-bold tabular-nums tracking-wider ${
+                timer.isActive
+                  ? timer.mode === 'shortBreak'
+                    ? 'text-emerald-400'
+                    : timer.mode === 'longBreak'
+                    ? 'text-blue-400'
+                    : 'text-violet-400'
+                  : 'text-[var(--text-main)]'
+              }`}
+            >
+              {timeFormatted}
+            </span>
+
+            <div className="flex items-center gap-1 border-l border-[var(--border)] pl-2">
+              <button
+                onClick={toggleTimer}
+                className="p-1 hover:text-[var(--text-main)] text-[var(--text-muted)] transition-colors rounded"
+                title={timer.isActive ? t('focus.pause') : t('focus.start')}
+              >
+                {timer.isActive ? <Pause size={14} /> : <Play size={14} />}
+              </button>
+              <button
+                onClick={() => addMinutesToTimer(5)}
+                className="px-1 py-0.5 text-[10px] font-mono font-bold hover:text-violet-400 text-[var(--text-muted)] transition-colors rounded"
+                title="+5 min"
+              >
+                +5m
+              </button>
+              <button
+                onClick={resetTimer}
+                className="p-1 hover:text-[var(--text-main)] text-[var(--text-muted)] transition-colors rounded"
+                title={t('focus.reset')}
+              >
+                <RotateCcw size={13} />
+              </button>
+            </div>
+
+            {/* Mode switch */}
+            <div className="hidden sm:flex items-center text-[10px] font-mono gap-1 ml-1 border-l border-[var(--border)] pl-2">
+              <button
+                onClick={() => setTimerMode('focus')}
+                className={`px-1.5 py-0.5 rounded transition-colors ${
+                  timer.mode === 'focus'
+                    ? 'bg-violet-500/20 text-violet-300 font-semibold'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                }`}
+              >
+                {t('focus.work')}
+              </button>
+              <button
+                onClick={() => setTimerMode('shortBreak')}
+                className={`px-1.5 py-0.5 rounded transition-colors ${
+                  timer.mode === 'shortBreak'
+                    ? 'bg-emerald-500/20 text-emerald-300 font-semibold'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                }`}
+              >
+                {t('focus.break')}
+              </button>
+              <button
+                onClick={() => setTimerMode('longBreak')}
+                className={`px-1.5 py-0.5 rounded transition-colors ${
+                  timer.mode === 'longBreak'
+                    ? 'bg-blue-500/20 text-blue-300 font-semibold'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                }`}
+              >
+                {t('focus.longBreak')}
+              </button>
+            </div>
+          </div>
+
+          {/* Right: Quick Thought, Soundscapes & Exit Controls */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {/* Quick Distraction / Idea Capture */}
+            <button
+              onClick={() => setIsNoteOpen(!isNoteOpen)}
+              className={`p-1.5 rounded-lg border transition-colors ${
+                isNoteOpen
+                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-400'
+                  : 'border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-main)]'
+              }`}
+              title={t('focus.quickCapture')}
+            >
+              <Lightbulb size={14} />
+            </button>
+
+            {/* Real Ambient Audio Play/Pause Toggle + Sound Menu Opener */}
+            <div className="flex items-center rounded-lg border border-[var(--border)] overflow-hidden">
+              <button
+                onClick={toggleSound}
+                className="px-2 py-1.5 transition-all text-xs flex items-center gap-1.5"
+                style={
+                  isSoundPlaying
+                    ? { backgroundColor: `${activeSoundColor}20`, color: activeSoundColor }
+                    : { color: 'var(--text-muted)' }
+                }
+                title={`${t('nav.sounds')}: ${t(`sounds.${currentSound}`)} (${isSoundPlaying ? t('focus.playing') : t('focus.muted')})`}
+              >
+                {soundLoading ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : isSoundPlaying ? (
+                  <Volume2 size={14} className="animate-pulse" />
+                ) : (
+                  <VolumeX size={14} />
+                )}
+                <span className="hidden lg:inline text-[11px] max-w-[90px] truncate">
+                  {activeLayerCount > 1
+                    ? `${t('sounds.mix')} (${activeLayerCount})`
+                    : t(`sounds.${currentSound}`)}
+                </span>
+              </button>
+              <button
+                onClick={() => setIsSoundMenuOpen(!isSoundMenuOpen)}
+                className={`px-1.5 py-1.5 border-l border-[var(--border)] transition-colors ${
+                  isSoundMenuOpen
+                    ? 'bg-violet-500/20 text-violet-300'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-hover)]'
+                }`}
+                title={t('focus.soundPicker')}
+              >
+                <SlidersHorizontal size={13} />
+              </button>
+            </div>
+
+            {/* Fullscreen Toggle */}
+            <button
+              onClick={toggleFullscreen}
+              className="p-1.5 rounded-lg border border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-main)] transition-colors"
+              title={isFullscreen ? t('focus.fullscreenExit') : t('focus.fullscreenEnter')}
+            >
+              {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            </button>
+
+            {/* Exit Focus Button */}
+            <button
+              onClick={exitFocusSession}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-hover)] hover:bg-rose-500/15 border border-[var(--border)] hover:border-rose-500/30 text-[var(--text-main)] hover:text-rose-400 transition-all font-medium text-xs whitespace-nowrap"
+              title={t('focus.exit')}
+            >
+              <X size={13} />
+              <span className="hidden sm:inline">{t('focus.exit')}</span>
+              <span className="text-[10px] font-mono text-[var(--text-muted)] opacity-60">Esc</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Inline Quick Thought / Distraction Capture Bar */}
+        {isNoteOpen && (
+          <form
+            onSubmit={handleQuickNoteSubmit}
+            className="px-4 py-2 border-t border-[var(--border)] bg-[var(--bg-input)]/80 flex items-center gap-2 animate-fade-in"
+          >
+            <Lightbulb size={14} className="text-amber-400 shrink-0" />
+            <input
+              type="text"
+              autoFocus
+              value={quickNote}
+              onChange={e => setQuickNote(e.target.value)}
+              placeholder={t('focus.quickCapturePlaceholder')}
+              className="flex-1 bg-transparent text-xs text-[var(--text-main)] placeholder-[var(--text-muted)] outline-none"
+            />
+            <button
+              type="submit"
+              disabled={!quickNote.trim()}
+              className="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-[11px] font-bold flex items-center gap-1 transition-colors"
+            >
+              <Plus size={12} /> {t('focus.saveNote')}
+            </button>
+          </form>
+        )}
+
+        {/* Real Timer Progress Bar */}
+        <div className="h-0.5 w-full bg-[var(--bg-input)]">
+          <div
+            className={`h-full transition-all duration-500 ${
+              timer.mode === 'shortBreak'
+                ? 'bg-emerald-500'
+                : timer.mode === 'longBreak'
+                ? 'bg-blue-500'
+                : 'bg-violet-500'
+            }`}
+            style={{ width: `${progressPercent}%` }}
+          />
+        </div>
+      </div>
+    </aside>
+  );
+};
+
+export default FocusSessionOverlay;

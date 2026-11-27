@@ -1,0 +1,267 @@
+import React, { useState, useRef, useEffect } from 'react';
+import { useStudy } from '../context/StudyContext';
+import { useAuth } from '../context/AuthContext';
+import { dbService } from '../services/DatabaseService';
+import { playTimerChime } from '../utils/soundConfig';
+import { X, Moon, Sun, Timer, Minus, Plus, Check, Database, ChevronRight, User as UserIcon, Upload, Bell, Trash2, HardDrive, Zap, Volume2 } from 'lucide-react';
+
+const SettingsModal = () => {
+  const { isSettingsOpen, setIsSettingsOpen, settings, updateSettings, t, importDatabase, compressDatabase, getStorageUsage } = useStudy();
+  const { user, updateUserAvatar, updateUserName, updateUserStats } = useAuth(); 
+  const [exportStatus, setExportStatus] = useState<'idle' | 'success'>('idle');
+  const [compressStatus, setCompressStatus] = useState<'idle' | 'success'>('idle');
+  const [nameSaved, setNameSaved] = useState(false);
+  const [displayName, setDisplayName] = useState(user?.name || '');
+  const [storageUsed, setStorageUsed] = useState(0);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+      if (isSettingsOpen) {
+          setStorageUsed(getStorageUsage());
+          setDisplayName(user?.name || '');
+          if (user) {
+              const count = parseInt(localStorage.getItem(`settings_open_count_${user.id}`) || '0') + 1;
+              localStorage.setItem(`settings_open_count_${user.id}`, count.toString());
+              if (count >= 10 && !user.badges.some(b => b.id === 'social_butterfly')) {
+                  updateUserStats(20, ['social_butterfly']);
+              }
+          }
+      }
+  }, [isSettingsOpen, user, getStorageUsage]);
+
+  if (!isSettingsOpen) return null;
+
+  const handleSaveName = (e: React.FormEvent) => {
+      e.preventDefault();
+      if (displayName.trim() && displayName.trim() !== user?.name) {
+          updateUserName(displayName.trim());
+          setNameSaved(true);
+          setTimeout(() => setNameSaved(false), 2000);
+      }
+  };
+
+  const handleExport = () => {
+    if (!user) return;
+    try {
+        const sqlContent = dbService.exportToSQL();
+        const blob = new Blob([sqlContent], { type: 'application/sql' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `mindflow_full_backup_${new Date().toISOString().split('T')[0]}.sql`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        
+        setExportStatus('success');
+        if (!user.badges.some(b => b.id === 'data_hoarder')) {
+            updateUserStats(50, ['data_hoarder']);
+        }
+        setTimeout(() => setExportStatus('idle'), 3000);
+    } catch (e) {
+        console.error("Export failed", e);
+        alert("Export failed.");
+    }
+  };
+
+  const handleCompress = () => {
+      if (confirm(t('settings.compressConfirm'))) {
+          const success = compressDatabase();
+          if (success) {
+              setCompressStatus('success');
+              setStorageUsed(getStorageUsage());
+              setTimeout(() => setCompressStatus('idle'), 2000);
+          }
+      }
+  };
+
+  const handleImportClick = () => {
+      fileInputRef.current?.click();
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+
+      const reader = new FileReader();
+      reader.onload = (event) => {
+          const sql = event.target?.result as string;
+          if (sql) {
+              const success = importDatabase(sql);
+              if (success && user && !user.badges.some(b => b.id === 'early_adopter')) {
+                  updateUserStats(50, ['early_adopter']);
+              }
+          }
+      };
+      reader.readAsText(file);
+      e.target.value = '';
+  };
+
+  const adjustTime = (key: 'focusDuration' | 'shortBreakDuration' | 'longBreakDuration', amount: number) => {
+      const defaults = { focusDuration: 25, shortBreakDuration: 5, longBreakDuration: 15 };
+      const currentValue = settings[key] !== undefined ? settings[key] : defaults[key];
+      const next = Math.max(1, Math.min(180, currentValue + amount));
+      updateSettings({ [key]: next });
+  };
+
+  const AVATARS = [
+      '🧙', '🧝', '🧛', '🧟', '🧚', '🧞', '🦸', '🦹', '🤴', '👸', '🕵️', '👷', '👮', '👨‍🚀', '👩‍🔬', '👨‍🎤', '🥷',
+      '🦊', '🦉', '🦁', '🐯', '🐼', '🐨', '🐺', '🦅', '🦄', '🐲', '🦖', '🦈', '🦍', '🐙', '🐈‍⬛', '🐸', '🐢', '🐍', '🐬', '🦋', '🐝',
+      '🤖', '👾', '👽', '💀', '👻', '💻', '🖥️', '💾', '📼', '📷', '🔋', '📡', '🔬', '🧬', '🔭', '🪐', '🚀', '🛸', 
+      '🎓', '👑', '🎩', '🎒', '👓', '🎨', '🎬', '🎤', '🎧', '🎮', '🎲', '🧩', '🎯', '🎳', '🏆', '⚽', '🏀', '🏈', '⚾', '🎾'
+  ];
+
+  return (
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm animate-fade-in p-4">
+      <div className="bg-[var(--bg-card)] w-full max-w-lg rounded-3xl border border-[var(--border)] shadow-2xl overflow-hidden transition-colors duration-300 max-h-[90vh] flex flex-col">
+        <div className="flex items-center justify-between p-6 border-b border-[var(--border)] shrink-0 bg-[var(--bg-main)]/50 backdrop-blur-md">
+          <h2 className="text-xl font-bold text-[var(--text-main)] tracking-wide">{t('settings.title')}</h2>
+          <button onClick={() => setIsSettingsOpen(false)} className="text-[var(--text-muted)] hover:text-[var(--text-main)] transition-colors bg-[var(--bg-input)] p-2 rounded-full">
+            <X size={20} />
+          </button>
+        </div>
+
+        <div className="p-6 overflow-y-auto custom-scrollbar space-y-6">
+          
+          {/* Storage Indicator */}
+          <div className="bg-[var(--bg-input)] p-4 rounded-2xl border border-[var(--border)]">
+              <div className="flex items-center justify-between mb-2">
+                  <div className="flex items-center gap-2 text-[var(--text-muted)] font-bold text-xs uppercase tracking-wider">
+                      <HardDrive size={14} /> {t('settings.storageUsage')}
+                  </div>
+                  <span className={`text-xs font-mono font-bold ${storageUsed > 4.5 ? 'text-rose-500' : 'text-[var(--text-main)]'}`}>{storageUsed} MB / 5.0 MB</span>
+              </div>
+              <div className="w-full h-2 bg-[var(--bg-main)] rounded-full overflow-hidden mb-3">
+                  <div className={`h-full transition-all duration-500 ${storageUsed > 4 ? 'bg-rose-500' : 'bg-emerald-500'}`} style={{ width: `${Math.min(100, (storageUsed / 5) * 100)}%` }}></div>
+              </div>
+              
+              <button onClick={handleCompress} className="w-full py-2 bg-violet-500/10 hover:bg-violet-500/20 text-violet-500 border border-violet-500/30 rounded-lg text-xs font-bold flex items-center justify-center gap-2 transition-colors">
+                  {compressStatus === 'success' ? <Check size={14}/> : <Zap size={14}/>}
+                  {compressStatus === 'success' ? t('settings.optimized') : t('settings.compressDb')}
+              </button>
+          </div>
+
+          {/* Profile Name & Avatar */}
+          <div className="bg-[var(--bg-input)] p-4 rounded-2xl border border-[var(--border)] space-y-4">
+              <div className="flex items-center gap-2 text-[var(--text-muted)] font-bold text-xs uppercase tracking-wider">
+                  <UserIcon size={14} /> {t('settings.profileAvatar')}
+              </div>
+
+              <form onSubmit={handleSaveName} className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    placeholder={t('auth.username')}
+                    className="flex-1 bg-[var(--bg-main)] border border-[var(--border)] rounded-xl px-3 py-2 text-sm text-[var(--text-main)] focus:border-violet-500 outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!displayName.trim() || displayName.trim() === user?.name}
+                    className="px-3 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-bold transition-colors flex items-center gap-1"
+                  >
+                    {nameSaved ? <Check size={14} /> : t('common.save')}
+                  </button>
+              </form>
+
+              <div className="grid grid-cols-6 sm:grid-cols-8 gap-2 max-h-[150px] overflow-y-auto custom-scrollbar p-1">
+                  {AVATARS.map(emoji => (
+                      <button key={emoji} onClick={() => updateUserAvatar(emoji)} className={`w-10 h-10 flex items-center justify-center rounded-lg text-lg transition-all ${user?.avatar === emoji ? 'bg-violet-500/20 border border-violet-500 shadow-sm scale-110' : 'bg-[var(--bg-main)] border border-[var(--border)] hover:bg-[var(--bg-hover)]'}`}>{emoji}</button>
+                  ))}
+              </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-4">
+               <div className="bg-[var(--bg-input)] p-4 rounded-2xl border border-[var(--border)] flex flex-col items-center justify-center gap-3">
+                   <span className="text-xs font-bold text-[var(--text-muted)] uppercase tracking-wider">{t('settings.theme')}</span>
+                   <div className="flex bg-[var(--bg-main)] p-1.5 rounded-xl border border-[var(--border)] w-full justify-between">
+                      <button onClick={() => updateSettings({ theme: 'light' })} className={`flex-1 py-2 rounded-lg text-sm transition-all flex justify-center ${settings.theme === 'light' ? 'bg-[var(--bg-card)] shadow-sm text-amber-500' : 'text-[var(--text-muted)]'}`}><Sun size={18}/></button>
+                      <button onClick={() => updateSettings({ theme: 'dark' })} className={`flex-1 py-2 rounded-lg text-sm transition-all flex justify-center ${settings.theme === 'dark' ? 'bg-[var(--bg-card)] shadow-sm text-violet-500' : 'text-[var(--text-muted)]'}`}><Moon size={18}/></button>
+                   </div>
+               </div>
+               <div className="bg-[var(--bg-input)] p-4 rounded-2xl border border-[var(--border)] flex flex-col items-center justify-center gap-3">
+                   <span className="text-xs font-bold text-[var(--text-muted)] uppercase tracking-wider">{t('settings.language')}</span>
+                   <div className="flex bg-[var(--bg-main)] p-1.5 rounded-xl border border-[var(--border)] w-full justify-between">
+                      <button onClick={() => updateSettings({ language: 'en' })} className={`flex-1 py-2 rounded-lg text-sm transition-all font-bold ${settings.language === 'en' ? 'bg-[var(--bg-card)] shadow-sm text-[var(--text-main)]' : 'text-[var(--text-muted)]'}`}>EN</button>
+                      <button onClick={() => updateSettings({ language: 'it' })} className={`flex-1 py-2 rounded-lg text-sm transition-all font-bold ${settings.language === 'it' ? 'bg-[var(--bg-card)] shadow-sm text-[var(--text-main)]' : 'text-[var(--text-muted)]'}`}>IT</button>
+                   </div>
+               </div>
+          </div>
+
+          <div className="flex items-center justify-between p-4 bg-[var(--bg-input)] rounded-2xl border border-[var(--border)]">
+              <div className="flex items-center gap-3">
+                  <Bell size={18} className="text-amber-500" />
+                  <span className="text-sm font-medium text-[var(--text-main)]">{t('settings.notifications')}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => playTimerChime('focus')}
+                    className="px-2.5 py-1 rounded-lg bg-[var(--bg-main)] border border-[var(--border)] hover:border-violet-500/40 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-main)] flex items-center gap-1 transition-colors"
+                    title={t('settings.testSound')}
+                  >
+                    <Volume2 size={12} /> {t('settings.testSound')}
+                  </button>
+                  <button onClick={() => updateSettings({ notifications: !settings.notifications })} className={`w-12 h-6 rounded-full transition-colors relative border ${settings.notifications ? 'bg-emerald-500 border-emerald-600' : 'bg-[var(--bg-main)] border-[var(--border)]'}`}>
+                      <div className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform duration-300 shadow-sm ${settings.notifications ? 'translate-x-6' : 'translate-x-0'}`} />
+                  </button>
+              </div>
+          </div>
+
+          <div>
+            <h3 className="text-xs font-bold text-[var(--text-muted)] uppercase tracking-wider mb-4 px-1">{t('settings.timerConfig')}</h3>
+            <div className="space-y-3">
+                {[
+                    { key: 'focusDuration', label: t('settings.focusDur'), color: 'text-violet-500', default: 25 },
+                    { key: 'shortBreakDuration', label: t('settings.shortBrk'), color: 'text-emerald-500', default: 5 },
+                    { key: 'longBreakDuration', label: t('settings.longBrk'), color: 'text-blue-500', default: 15 },
+                ].map((item) => {
+                    const val = settings[item.key as keyof typeof settings];
+                    const displayVal = (val !== undefined && val !== null) ? val : item.default;
+                    return (
+                        <div key={item.key} className="flex items-center justify-between p-4 bg-[var(--bg-input)] rounded-2xl border border-[var(--border)]">
+                            <div className="flex items-center gap-3">
+                                <Timer size={18} className={item.color} />
+                                <span className="text-sm font-medium text-[var(--text-main)]">{item.label}</span>
+                            </div>
+                            <div className="flex items-center gap-3 bg-[var(--bg-main)] rounded-xl p-1 border border-[var(--border)]">
+                                <button onClick={() => adjustTime(item.key as any, -1)} className="w-8 h-8 flex items-center justify-center text-[var(--text-muted)] hover:bg-[var(--bg-card)] rounded-lg transition-colors"><Minus size={14}/></button>
+                                <span className="w-8 text-center font-mono font-bold text-[var(--text-main)]">{Number(displayVal)}</span>
+                                <button onClick={() => adjustTime(item.key as any, 1)} className="w-8 h-8 flex items-center justify-center text-[var(--text-muted)] hover:bg-[var(--bg-card)] rounded-lg transition-colors"><Plus size={14}/></button>
+                            </div>
+                        </div>
+                    );
+                })}
+            </div>
+          </div>
+          
+           <div className="space-y-3">
+             <h3 className="text-xs font-bold text-[var(--text-muted)] uppercase tracking-wider mb-2 px-1">{t('settings.backupRestore')}</h3>
+             <button onClick={handleExport} className="w-full p-4 rounded-2xl hover:bg-[var(--bg-input)] border border-transparent hover:border-[var(--border)] transition-all flex items-center justify-between text-[var(--text-main)] group bg-[var(--bg-card)] shadow-sm">
+               <div className="flex items-center gap-3">
+                 <Database size={20} className={exportStatus === 'success' ? "text-emerald-500" : "text-[var(--text-muted)]"} />
+                 <span className="text-sm font-medium">{exportStatus === 'success' ? t('settings.exportSuccess') : t('settings.exportDb')}</span>
+               </div>
+               {exportStatus === 'success' ? <Check size={18} className="text-emerald-500 animate-scale-in" /> : <ChevronRight size={18} className="text-[var(--text-muted)] group-hover:translate-x-1 transition-transform" />}
+            </button>
+            <button onClick={handleImportClick} className="w-full p-4 rounded-2xl hover:bg-[var(--bg-input)] border border-transparent hover:border-[var(--border)] transition-all flex items-center justify-between text-[var(--text-main)] group bg-[var(--bg-card)] shadow-sm">
+               <div className="flex items-center gap-3"><Upload size={20} className="text-[var(--text-muted)]" /><span className="text-sm font-medium">{t('settings.importDb')}</span></div>
+               <ChevronRight size={18} className="text-[var(--text-muted)] group-hover:translate-x-1 transition-transform" />
+            </button>
+            <input type="file" ref={fileInputRef} className="hidden" accept=".sql" onChange={handleFileChange} />
+            <p className="text-[10px] text-[var(--text-muted)] mt-2 px-2 text-center opacity-70">{t('settings.warning')}</p>
+           </div>
+
+           <div className="mt-8 pt-6 border-t border-[var(--border)]">
+              <h3 className="text-xs font-bold text-rose-500 uppercase tracking-wider mb-4 px-1">{t('settings.dangerZone')}</h3>
+              <button onClick={() => { if(confirm(t('settings.resetConfirm'))) { localStorage.clear(); window.location.reload(); } }} className="w-full p-4 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-rose-500 hover:bg-rose-500 hover:text-white transition-all flex items-center justify-center gap-2 text-sm font-bold">
+                  <Trash2 size={18} /> {t('settings.resetData')}
+              </button>
+           </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default SettingsModal;

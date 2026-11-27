@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="MindFlow - Second Brain OS">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b0b0f"/>
+      <stop offset="50%" stop-color="#12111d"/>
+      <stop offset="100%" stop-color="#0b0b0f"/>
+    </linearGradient>
+
+    <radialGradient id="glowLeft" cx="28%" cy="50%" r="36%">
+      <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.28"/>
+      <stop offset="60%" stop-color="#6366f1" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#0b0b0f" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="glowRight" cx="78%" cy="48%" r="35%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#0b0b0f" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="hexStroke" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#c084fc"/>
+      <stop offset="55%" stop-color="#8b5cf6"/>
+      <stop offset="100%" stop-color="#6366f1"/>
+    </linearGradient>
+
+    <linearGradient id="textGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="65%" stop-color="#e9e4ff"/>
+      <stop offset="100%" stop-color="#c4b5fd"/>
+    </linearGradient>
+
+    <filter id="softGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="7" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+
+    <pattern id="dotGrid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#ffffff" fill-opacity="0.05"/>
+    </pattern>
+  </defs>
+
+  <!-- Card background -->
+  <rect x="4" y="4" width="1192" height="312" rx="28" fill="url(#bgGrad)" stroke="#262636" stroke-width="2"/>
+  <rect x="4" y="4" width="1192" height="312" rx="28" fill="url(#dotGrid)"/>
+  <rect x="4" y="4" width="1192" height="312" rx="28" fill="url(#glowLeft)"/>
+  <rect x="4" y="4" width="1192" height="312" rx="28" fill="url(#glowRight)"/>
+
+  <!-- Subtle decorative top accent line -->
+  <line x1="120" y1="5" x2="1080" y2="5" stroke="url(#hexStroke)" stroke-width="2" stroke-opacity="0.55" stroke-linecap="round"/>
+
+  <!-- Centered Logo + Wordmark group -->
+  <g transform="translate(340, 160)">
+    <!-- MindFlow Hexagon Logo -->
+    <g filter="url(#softGlow)">
+      <!-- Outer Hexagon -->
+      <polygon
+        points="0,-64 55.4,-32 55.4,32 0,64 -55.4,32 -55.4,-32"
+        fill="#161426"
+        fill-opacity="0.7"
+        stroke="url(#hexStroke)"
+        stroke-width="5.5"
+        stroke-linejoin="round"
+      />
+      <!-- Inner subtle ring -->
+      <polygon
+        points="0,-44 38.1,-22 38.1,22 0,44 -38.1,22 -38.1,-22"
+        fill="none"
+        stroke="#a78bfa"
+        stroke-opacity="0.28"
+        stroke-width="1.5"
+        stroke-linejoin="round"
+      />
+      <!-- Center core dot -->
+      <circle cx="0" cy="0" r="11" fill="#e9d5ff"/>
+      <circle cx="0" cy="0" r="18" fill="none" stroke="#8b5cf6" stroke-opacity="0.45" stroke-width="2"/>
+    </g>
+
+    <!-- Wordmark beside the logo -->
+    <g transform="translate(96, 0)">
+      <text
+        x="0"
+        y="12"
+        font-family="ui-monospace, 'JetBrains Mono', 'SFMono-Regular', Menlo, Monaco, Consolas, monospace"
+        font-size="76"
+        font-weight="700"
+        letter-spacing="16"
+        fill="url(#textGrad)"
+      >MINDFLOW</text>
+
+      <!-- Subtitle & pill -->
+      <g transform="translate(4, 48)">
+        <circle cx="5" cy="-4" r="4" fill="#10b981"/>
+        <text
+          x="18"
+          y="0"
+          font-family="ui-monospace, 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace"
+          font-size="15"
+          font-weight="500"
+          letter-spacing="4"
+          fill="#a1a1aa"
+        >SECOND BRAIN OS  ·  AI STUDY COMPANION</text>
+      </g>
+    </g>
+  </g>
+</svg>

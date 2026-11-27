@@ -1,0 +1,2 @@
+public/Sounds/*.mp3 filter=lfs diff=lfs merge=lfs -text
+public/Sounds/*.wav filter=lfs diff=lfs merge=lfs -text
