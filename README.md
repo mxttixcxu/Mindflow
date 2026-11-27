@@ -125,10 +125,10 @@ mindflow/
 
 ### Passaggi
 
-1. **Clona il repository ed entra nella cartella:**
+1. **Clona il repository ed entra nella cartella** *(con [Git LFS](https://git-lfs.com/) installato per scaricare anche i suoni ambientali)*:
    ```bash
-   git clone https://github.com/<TUO_USERNAME>/<NOME_REPO>.git
-   cd <NOME_REPO>
+   git clone https://github.com/mxttixcxu/Mindflow.git
+   cd Mindflow
    ```
 
 2. **Installa le dipendenze:**
