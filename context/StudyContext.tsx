@@ -964,6 +964,14 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       const newProjs = current.filter(p => p.id !== id);
       dbService.setProjects(user.id, newProjs);
       setProjects(newProjs);
+
+      // Also clean up tasks belonging exclusively to this deleted project
+      const currentTasks = dbService.getTasks(user.id);
+      const cleanedTasks = currentTasks.filter(t => t.projectId !== id);
+      if (cleanedTasks.length !== currentTasks.length) {
+          dbService.setTasks(user.id, cleanedTasks);
+          setTasks(cleanedTasks);
+      }
   }, [user]);
 
   const addSession = useCallback((session: Session) => {

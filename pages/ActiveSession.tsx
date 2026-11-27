@@ -144,11 +144,22 @@ const ActiveSession = () => {
           }
       } else {
           if (document.fullscreenElement) {
-              document.exitFullscreen();
+              document.exitFullscreen().catch(() => {});
           }
           setIsZenMode(false);
       }
   };
+
+  // Keep Zen Mode state synced if user exits fullscreen with Escape
+  useEffect(() => {
+      const handleFsChange = () => {
+          if (!document.fullscreenElement) {
+              setIsZenMode(false);
+          }
+      };
+      document.addEventListener('fullscreenchange', handleFsChange);
+      return () => document.removeEventListener('fullscreenchange', handleFsChange);
+  }, []);
 
   const handleDistractionSubmit = (e: React.FormEvent) => {
       e.preventDefault();
@@ -270,13 +281,26 @@ const ActiveSession = () => {
       return () => window.removeEventListener('keydown', onKeyDown);
   }, [step, isActive, startTimer, pauseTimer]);
 
+  const handleStopToPost = () => {
+      setIsActive(false);
+      setEndTime(null);
+      if (document.fullscreenElement) {
+          document.exitFullscreen().catch(() => {});
+      }
+      setIsZenMode(false);
+      setStep('post');
+  };
+
   const handleExit = () => {
       if (isActive) {
           if (confirm(t('activeSession.leaveZen'))) {
-              if (document.fullscreenElement) document.exitFullscreen();
+              setIsActive(false);
+              setEndTime(null);
+              if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
               navigate(-1);
           }
       } else {
+          if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
           navigate(-1);
       }
   };
@@ -358,8 +382,7 @@ const ActiveSession = () => {
     }, 800);
   };
 
-  const radius = 140;
-  const circumference = 2 * Math.PI * radius;
+  const ringCircumference = 2 * Math.PI * 16;
   const totalDuration = pomodoroConfig.mode === 'focus' ? duration * 60 : pomodoroConfig.breakDuration * 60;
   const safeTotalDuration = totalDuration > 0 ? totalDuration : 1; 
   const progressPercent = Math.max(0, Math.min(1, timeLeft / safeTotalDuration));
@@ -594,7 +617,7 @@ const ActiveSession = () => {
                 stroke={isZenMode ? (isFocus ? '#4c1d95' : '#064e3b') : `url(#gradient-${isFocus ? 'violet' : 'emerald'})`} 
                 strokeWidth="1" 
                 strokeLinecap="round" 
-                strokeDasharray={`${progressPercent * 100}, 100`} 
+                strokeDasharray={`${progressPercent * ringCircumference}, ${ringCircumference}`} 
                 transform="rotate(-90 18 18)" 
                 className="transition-all duration-300 ease-linear"
                 style={{ filter: !isZenMode ? neonShadow : 'none' }}
@@ -630,7 +653,7 @@ const ActiveSession = () => {
       </div>
 
       <div className="flex items-center gap-4 sm:gap-6 z-10">
-        <button onClick={() => setStep('post')} className={`group w-14 h-14 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center transition-all hover:scale-105 shadow-lg ${isZenMode ? (isLight ? 'bg-gray-100 border border-gray-200 text-gray-600 hover:text-red-500' : 'bg-gray-900 border border-gray-800 text-gray-500 hover:text-red-500') : 'bg-[var(--bg-card)] text-rose-500 border border-[var(--border)] hover:bg-rose-500/10'}`} title="Stop Session"><Square size={22} fill="currentColor" /></button>
+        <button onClick={handleStopToPost} className={`group w-14 h-14 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center transition-all hover:scale-105 shadow-lg ${isZenMode ? (isLight ? 'bg-gray-100 border border-gray-200 text-gray-600 hover:text-red-500' : 'bg-gray-900 border border-gray-800 text-gray-500 hover:text-red-500') : 'bg-[var(--bg-card)] text-rose-500 border border-[var(--border)] hover:bg-rose-500/10'}`} title="Stop Session"><Square size={22} fill="currentColor" /></button>
 
         <button
           onClick={() => setIsSoundMenuOpen(!isSoundMenuOpen)}

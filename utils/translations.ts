@@ -225,7 +225,11 @@ export const translations = {
       multipleChoice: "Multiple Choice",
       openEnded: "Open Ended",
       answered: "Answered",
-      examProgress: "Exam Progress"
+      examProgress: "Exam Progress",
+      cardsLeft: "cards left",
+      masteryReached: "Mastery Reached",
+      restartDeck: "Study Deck Again",
+      keyboardHint: "Space: Flip • 1 / ←: Again • 2 / →: Good"
     },
     activeSession: {
       context: "Context (Time)",
@@ -770,7 +774,11 @@ export const translations = {
       multipleChoice: "Scelta Multipla",
       openEnded: "Risposta Aperta",
       answered: "Risposte",
-      examProgress: "Progresso Esame"
+      examProgress: "Progresso Esame",
+      cardsLeft: "carte rimaste",
+      masteryReached: "Padronanza Raggiunta",
+      restartDeck: "Ripeti Mazzo",
+      keyboardHint: "Spazio: Gira • 1 / ←: Ripeti • 2 / →: Bene"
     },
     activeSession: {
       context: "Contesto (Orario)",

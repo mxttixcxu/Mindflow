@@ -1,9 +1,9 @@
 
 import React, { useState, useRef, useEffect, useCallback, useLayoutEffect } from 'react';
 import { getCoachResponseStream, generateChatTitle } from '../services/geminiService';
-import { getYoutubeTranscript, extractVideoId } from '../services/youtubeService';
+import { analyzeYoutubeVideo, extractVideoId } from '../services/youtubeService';
 import { useStudy, useTimer } from '../context/StudyContext';
-import { Send, Bot, User, Hexagon, BookOpen, Paperclip, X, FileText, Image as ImageIcon, Sparkles, Download, Network, Maximize2, Save, AlertCircle, Code, Copy, Check, Youtube, Loader2, MessageSquarePlus, MessageSquare, Trash2, Edit2, PanelLeft, Search, Timer, ArrowDown, FileSearch, FileQuestion } from 'lucide-react';
+import { Send, Bot, User, Hexagon, BookOpen, Paperclip, X, FileText, Image as ImageIcon, Network, AlertCircle, Code, Copy, Check, Youtube, Loader2, MessageSquarePlus, Trash2, Edit2, PanelLeft, Timer, ArrowDown, FileSearch, FileQuestion, Focus } from 'lucide-react';
 import { Attachment, ChatMessage } from '../types';
 import RichText from '../components/RichText';
 
@@ -16,8 +16,17 @@ const getAttachmentIcon = (mimeType: string) => {
 };
 
 // Memoized Message Component
-const MessageBubble = React.memo(({ msg }: { msg: ChatMessage }) => {
-    
+const MessageBubble = React.memo(({ msg, copyLabel, copiedLabel }: { msg: ChatMessage; copyLabel: string; copiedLabel: string }) => {
+    const [copied, setCopied] = useState(false);
+
+    const handleCopy = () => {
+        if (!navigator.clipboard) return;
+        navigator.clipboard.writeText(msg.text).then(() => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1800);
+        }).catch(() => {});
+    };
+
     // Check for explicit error states from API
     if (msg.text.includes('Quota Exceeded') || msg.text.includes('System Overload')) {
         return (
@@ -31,7 +40,7 @@ const MessageBubble = React.memo(({ msg }: { msg: ChatMessage }) => {
     }
 
     return (
-        <div className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'} animate-fade-in`}>
+        <div className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'} animate-fade-in group/msg`}>
             <div className={`flex flex-col gap-1 max-w-[90%] md:max-w-[85%] ${msg.role === 'user' ? 'items-end' : 'items-start'}`}>
                 
                 {msg.role === 'user' && msg.attachments && msg.attachments.length > 0 && (
@@ -62,10 +71,19 @@ const MessageBubble = React.memo(({ msg }: { msg: ChatMessage }) => {
                         )}
                     </div>
                 </div>
+
+                {msg.role === 'model' && msg.text && (
+                    <button
+                        onClick={handleCopy}
+                        className="ml-11 mt-0.5 text-[10px] text-[var(--text-muted)] hover:text-[var(--text-main)] opacity-0 group-hover/msg:opacity-100 transition-opacity flex items-center gap-1"
+                    >
+                        {copied ? <><Check size={11} className="text-emerald-500" /> {copiedLabel}</> : <><Copy size={11} /> {copyLabel}</>}
+                    </button>
+                )}
             </div>
         </div>
     );
-}, (prev, next) => prev.msg.text === next.msg.text && prev.msg.timestamp === next.msg.timestamp);
+}, (prev, next) => prev.msg.text === next.msg.text && prev.msg.timestamp === next.msg.timestamp && prev.copyLabel === next.copyLabel);
 
 const Chat = () => {
   const { 
@@ -77,7 +95,8 @@ const Chat = () => {
       deleteChatSession,
       renameChatSession,
       addChatMessage, 
-      tasks, tests, projects, stats, t, drafts, updateDraft, settings, clearChat
+      tasks, tests, projects, stats, t, drafts, updateDraft, settings, clearChat,
+      isFocusSessionActive, toggleFocusSession
   } = useStudy();
 
   const { timer, setTimerVisibility } = useTimer();
@@ -221,31 +240,47 @@ const Chat = () => {
   const handleYoutubeSubmit = async () => {
       const videoId = extractVideoId(youtubeUrl);
       if (!videoId) {
-          alert("Invalid YouTube URL");
+          alert(settings.language === 'it' ? 'URL YouTube non valido.' : 'Invalid YouTube URL');
           return;
       }
+
+      const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
+      const displayMsg = `${t('chat.modes.videoAnalysis')}: ${canonicalUrl}`;
 
       setShowYoutubeInput(false);
       setYoutubeUrl('');
       setIsFetchingTranscript(true);
 
+      let activeSessionId = currentChatSessionId;
       try {
-          const transcript = await getYoutubeTranscript(videoId);
-          const langInstruction = settings.language === 'it' ? "Rispondi in Italiano." : "Respond in English.";
-          const systemMsg = `Analyze this video transcript.
-          Tasks: Summary, Chapters, Key Takeaways.
-          ${langInstruction}
-          [TRANSCRIPT START]
-          ${transcript.substring(0, 40000)}
-          [TRANSCRIPT END]`;
+          if (!activeSessionId) {
+              activeSessionId = await createNewChatSession(`${t('chat.modes.videoAnalysis')} (${videoId})`);
+          }
 
-          await handleSend(`${t('chat.modes.videoAnalysis')}: https://www.youtube.com/watch?v=${videoId}`, systemMsg);
+          addChatMessage({
+              role: 'user',
+              text: displayMsg,
+              timestamp: Date.now(),
+              sessionId: activeSessionId
+          });
 
-      } catch (error: any) {
+          const analysis = await analyzeYoutubeVideo(canonicalUrl, settings.language);
+
           addChatMessage({
               role: 'model',
-              text: `⚠️ Error fetching subtitles: ${error.message}`,
-              timestamp: Date.now()
+              text: analysis.text,
+              timestamp: Date.now(),
+              sessionId: activeSessionId
+          });
+      } catch (error: any) {
+          if (!activeSessionId) {
+              activeSessionId = await createNewChatSession(t('chat.modes.videoAnalysis'));
+          }
+          addChatMessage({
+              role: 'model',
+              text: `⚠️ ${error?.message || (settings.language === 'it' ? 'Errore durante l\'analisi del video YouTube.' : 'Error analyzing YouTube video.')}`,
+              timestamp: Date.now(),
+              sessionId: activeSessionId
           });
       } finally {
           setIsFetchingTranscript(false);
@@ -362,7 +397,7 @@ const Chat = () => {
   };
 
   return (
-    <div className="flex h-screen bg-[var(--bg-main)] overflow-hidden">
+    <div className={`flex bg-[var(--bg-main)] overflow-hidden ${isFocusSessionActive ? 'h-[calc(100vh-5.5rem)]' : 'h-screen'}`}>
       
       {/* SESSIONS SIDEBAR */}
       <div 
@@ -370,12 +405,17 @@ const Chat = () => {
       >
          <div className="p-4 border-b border-[var(--border)] flex justify-between items-center">
              <span className="text-xs font-bold text-[var(--text-muted)] uppercase tracking-wider pl-1">Chats</span>
-             <button onClick={() => createNewChatSession("New Chat")} className="p-1.5 text-[var(--text-muted)] hover:text-violet-500 hover:bg-[var(--bg-input)] rounded-lg transition-colors" title={t('chat.newChat')}>
+             <button onClick={() => createNewChatSession(t('chat.newChat'))} className="p-1.5 text-[var(--text-muted)] hover:text-violet-500 hover:bg-[var(--bg-input)] rounded-lg transition-colors" title={t('chat.newChat')}>
                  <MessageSquarePlus size={18} />
              </button>
          </div>
          
          <div className="flex-1 overflow-y-auto custom-scrollbar p-2 space-y-0.5">
+             {chatSessions.length === 0 && (
+                 <p className="text-xs text-[var(--text-muted)] italic text-center py-6 px-2 opacity-70">
+                     {t('chat.noChats')}
+                 </p>
+             )}
              {chatSessions.map(session => (
                  <div 
                     key={session.id}
@@ -432,15 +472,35 @@ const Chat = () => {
                 </div>
             </div>
             
-            <div className="flex gap-2">
+            <div className="flex items-center gap-2">
+               <button
+                    onClick={toggleFocusSession}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium transition-all border shadow-sm ${
+                        isFocusSessionActive
+                            ? 'bg-violet-500/20 text-violet-300 border-violet-500/40'
+                            : 'bg-[var(--bg-card)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text-main)]'
+                    }`}
+                    title="Ctrl+Shift+F / Esc"
+               >
+                    <Focus size={14} className={isFocusSessionActive ? 'text-violet-400 animate-pulse' : ''} />
+                    <span className="hidden sm:inline">{isFocusSessionActive ? t('focus.exit') : t('nav.focusSession')}</span>
+               </button>
                <button 
                     onClick={() => setTimerVisibility(!timer.isVisible)}
-                    className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-sm font-mono transition-all border shadow-sm ${!timer.isActive ? 'bg-[var(--bg-card)] text-[var(--text-muted)] border-[var(--border)]' : 'bg-violet-500/10 text-violet-500 border-violet-500/30 animate-pulse'}`}
+                    className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-sm font-mono transition-all border shadow-sm ${
+                        !timer.isActive
+                            ? 'bg-[var(--bg-card)] text-[var(--text-muted)] border-[var(--border)]'
+                            : timer.mode === 'shortBreak'
+                            ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/30 animate-pulse'
+                            : timer.mode === 'longBreak'
+                            ? 'bg-blue-500/10 text-blue-500 border-blue-500/30 animate-pulse'
+                            : 'bg-violet-500/10 text-violet-500 border-violet-500/30 animate-pulse'
+                    }`}
                 >
                     <Timer size={16} />
                     {timer.isActive 
                     ? `${Math.floor(timer.timeLeft / 60)}:${(timer.timeLeft % 60).toString().padStart(2, '0')}` 
-                    : 'Quick Focus'
+                    : t('nav.timer')
                     }
                 </button>
             </div>
@@ -460,7 +520,7 @@ const Chat = () => {
             )}
 
             {chatHistory.map((msg, idx) => (
-                <MessageBubble key={idx} msg={msg} />
+                <MessageBubble key={idx} msg={msg} copyLabel={t('chat.copy')} copiedLabel={t('chat.copied')} />
             ))}
 
             {isFetchingTranscript && (
@@ -485,6 +545,8 @@ const Chat = () => {
                             text: streamingText,
                             timestamp: Date.now(),
                         }}
+                        copyLabel={t('chat.copy')}
+                        copiedLabel={t('chat.copied')}
                     />
                 ) : (
                     <div className="flex justify-start animate-pulse">

@@ -67,17 +67,32 @@ const Brainstorm = () => {
       addTests(newTests);
     }
     
-    // Batch Projects
+    // Batch Projects (+ convert their subtasks into real Tasks linked via projectId!)
     if (result.projects && result.projects.length > 0) {
-      const newProjects: Project[] = result.projects.map((projItem: any) => ({
-        id: generateId(), 
-        title: projItem.title, 
-        deadline: normalizeDate(projItem.deadline), 
-        tasks: projItem.subtasks?.map((st: string) => ({ 
-          id: generateId(), title: st, completed: false 
-        })) || [] 
-      }));
+      const linkedTasks: Task[] = [];
+      const newProjects: Project[] = result.projects.map((projItem: any) => {
+        const projId = generateId();
+        const deadline = normalizeDate(projItem.deadline);
+        const subTaskObjs: Task[] = (projItem.subtasks || []).map((st: string) => ({
+          id: generateId(),
+          title: st,
+          completed: false,
+          date: deadline,
+          projectId: projId,
+          priority: 'medium'
+        }));
+        linkedTasks.push(...subTaskObjs);
+        return {
+          id: projId,
+          title: projItem.title,
+          deadline,
+          tasks: subTaskObjs
+        };
+      });
       addProjects(newProjects);
+      if (linkedTasks.length > 0) {
+        addTasks(linkedTasks);
+      }
     }
 
     setResult(null);

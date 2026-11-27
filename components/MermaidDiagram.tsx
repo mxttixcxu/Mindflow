@@ -13,7 +13,8 @@ interface MermaidDiagramProps {
 
 const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className }) => {
   const [svg, setSvg] = useState<string>('');
-  const [id] = useState(`mermaid-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`);
+  const [hasRenderError, setHasRenderError] = useState(false);
+  const [id] = useState(`mermaid-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`);
   const { settings } = useStudy();
   
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -119,7 +120,10 @@ const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className }) => {
 
         try {
             const { svg: renderedSvg } = await mermaid.render(id, cleanCode);
-            if (isMounted) setSvg(renderedSvg);
+            if (isMounted) {
+                setHasRenderError(false);
+                setSvg(renderedSvg);
+            }
         } catch (renderError) {
             console.warn("Mermaid Render Failed, attempting repair...", renderError);
             if (retry) {
@@ -131,6 +135,7 @@ const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className }) => {
                 }
             }
             if(isMounted) {
+                setHasRenderError(true);
                 setSvg(`
                     <div class="flex flex-col gap-2 p-4 border border-rose-500/30 bg-rose-500/5 rounded-lg text-xs font-mono text-rose-400 w-full text-center items-center">
                         <strong>Diagram Syntax Error</strong>
@@ -166,6 +171,18 @@ const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className }) => {
       if (showExportMenu) document.addEventListener('mousedown', handleClickOutside);
       return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [showExportMenu]);
+
+  useEffect(() => {
+      if (!isFullscreen) return;
+      const handleKeyDown = (e: KeyboardEvent) => {
+          if (e.key === 'Escape') {
+              e.stopImmediatePropagation();
+              setIsFullscreen(false);
+          }
+      };
+      window.addEventListener('keydown', handleKeyDown, true);
+      return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [isFullscreen]);
 
   const toggleFullscreen = (e: React.MouseEvent) => {
       e.stopPropagation();
@@ -333,7 +350,7 @@ const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className }) => {
                 dangerouslySetInnerHTML={{ __html: svg }} 
             />
             
-            {!svg.includes('Error') && svg && (
+            {!hasRenderError && svg && (
                 <div className="absolute top-3 right-3 flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity z-20">
                     <button 
                         onClick={toggleFullscreen}

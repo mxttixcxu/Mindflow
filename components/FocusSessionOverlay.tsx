@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useStudy, useTimer, generateId, getLocalDate } from '../context/StudyContext';
 import { SOUND_COLORS } from '../utils/soundConfig';
 import { normalizeDate } from '../utils/dateUtils';
@@ -31,6 +31,7 @@ const FocusSessionOverlay: React.FC = () => {
   const [isTaskMenuOpen, setIsTaskMenuOpen] = useState(false);
   const [isNoteOpen, setIsNoteOpen] = useState(false);
   const [quickNote, setQuickNote] = useState('');
+  const taskMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const handleFullscreenChange = () => {
@@ -39,6 +40,17 @@ const FocusSessionOverlay: React.FC = () => {
     document.addEventListener('fullscreenchange', handleFullscreenChange);
     return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
   }, []);
+
+  useEffect(() => {
+    if (!isTaskMenuOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (taskMenuRef.current && !taskMenuRef.current.contains(e.target as Node)) {
+        setIsTaskMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [isTaskMenuOpen]);
 
   const today = getLocalDate();
 
@@ -88,8 +100,9 @@ const FocusSessionOverlay: React.FC = () => {
       : timer.mode === 'shortBreak'
       ? settings.shortBreakDuration
       : settings.longBreakDuration) * 60;
-  const progressPercent = totalModeSeconds > 0
-    ? Math.max(0, Math.min(100, ((totalModeSeconds - timer.timeLeft) / totalModeSeconds) * 100))
+  const effectiveTotalSeconds = Math.max(totalModeSeconds, timer.timeLeft);
+  const progressPercent = effectiveTotalSeconds > 0
+    ? Math.max(0, Math.min(100, ((effectiveTotalSeconds - timer.timeLeft) / effectiveTotalSeconds) * 100))
     : 0;
 
   const minutes = Math.floor(timer.timeLeft / 60);
@@ -104,11 +117,11 @@ const FocusSessionOverlay: React.FC = () => {
       aria-label="Focus Session Controls"
       className="sticky top-3 z-50 px-4 mb-4 transition-all duration-300"
     >
-      <div className="max-w-5xl mx-auto bg-[var(--bg-card)]/95 backdrop-blur-md border border-violet-500/30 shadow-xl shadow-black/30 rounded-2xl overflow-hidden">
+      <div className="max-w-5xl mx-auto bg-[var(--bg-card)]/95 backdrop-blur-md border border-violet-500/30 shadow-xl shadow-black/30 rounded-2xl relative">
         <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-sm">
 
           {/* Left: Focus Status & Active Task Picker */}
-          <div className="flex items-center gap-3 min-w-0 relative">
+          <div ref={taskMenuRef} className="flex items-center gap-3 min-w-0 relative">
             <div className="flex items-center gap-2 shrink-0">
               <span className="relative flex h-2.5 w-2.5">
                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-violet-400 opacity-75"></span>
@@ -353,7 +366,7 @@ const FocusSessionOverlay: React.FC = () => {
         )}
 
         {/* Real Timer Progress Bar */}
-        <div className="h-0.5 w-full bg-[var(--bg-input)]">
+        <div className="h-0.5 w-full bg-[var(--bg-input)] rounded-b-2xl overflow-hidden">
           <div
             className={`h-full transition-all duration-500 ${
               timer.mode === 'shortBreak'

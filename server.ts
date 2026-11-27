@@ -668,6 +668,230 @@ When asked to test, quiz, or examine the user on a topic or subject:
     }
   });
 
+  // 6b. YouTube Video Analysis endpoint (Native Gemini Video URL -> fileData -> Server-side transcript fallback)
+  function extractYoutubeId(rawUrl: string): string | null {
+    if (!rawUrl || typeof rawUrl !== 'string') return null;
+    const trimmed = rawUrl.trim();
+    if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) return trimmed;
+    const patterns = [
+      /(?:youtube\.com\/watch\?[^#]*v=)([a-zA-Z0-9_-]{11})/,
+      /(?:youtu\.be\/)([a-zA-Z0-9_-]{11})/,
+      /(?:youtube\.com\/shorts\/)([a-zA-Z0-9_-]{11})/,
+      /(?:youtube\.com\/live\/)([a-zA-Z0-9_-]{11})/,
+      /(?:youtube\.com\/embed\/)([a-zA-Z0-9_-]{11})/,
+      /(?:youtube\.com\/v\/)([a-zA-Z0-9_-]{11})/,
+    ];
+    for (const p of patterns) {
+      const m = trimmed.match(p);
+      if (m && m[1]) return m[1];
+    }
+    return null;
+  }
+
+  async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s`)), ms);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async function fetchYoutubeTranscriptServer(videoId: string, preferredLang = 'it'): Promise<{ title?: string; transcript: string } | null> {
+    const parseCaptionTracksFromXml = async (tracks: any[], title?: string) => {
+      if (!Array.isArray(tracks) || tracks.length === 0) return null;
+
+      const pickTrack =
+        tracks.find((t: any) => t.languageCode === preferredLang && t.kind !== 'asr') ||
+        tracks.find((t: any) => t.languageCode === preferredLang) ||
+        tracks.find((t: any) => t.languageCode === 'en' && t.kind !== 'asr') ||
+        tracks.find((t: any) => t.languageCode === 'en') ||
+        tracks[0];
+
+      if (!pickTrack?.baseUrl) return null;
+
+      const subRes = await fetch(pickTrack.baseUrl, { signal: AbortSignal.timeout(6000) });
+      if (!subRes.ok) return null;
+      const xml = await subRes.text();
+
+      const lines: string[] = [];
+      const textTagRegex = /<text\b[^>]*start="([^"]+)"[^>]*>([\s\S]*?)<\/text>/g;
+      let match: RegExpExecArray | null;
+      while ((match = textTagRegex.exec(xml)) !== null) {
+        const startSec = Math.floor(parseFloat(match[1]) || 0);
+        const mm = String(Math.floor(startSec / 60)).padStart(2, '0');
+        const ss = String(startSec % 60).padStart(2, '0');
+        const decoded = match[2]
+          .replace(/&amp;/g, '&')
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>')
+          .replace(/&quot;/g, '"')
+          .replace(/&#39;/g, "'")
+          .replace(/&#x27;/g, "'")
+          .replace(/<[^>]+>/g, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (decoded) {
+          lines.push(`[${mm}:${ss}] ${decoded}`);
+        }
+      }
+
+      if (lines.length === 0) return null;
+      return { title, transcript: lines.join('\n') };
+    };
+
+    // Method A: YouTube Innertube Android player API (fast JSON, bypasses GDPR HTML wall)
+    try {
+      const playerRes = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': 'com.google.android.youtube/19.29.37 (Linux; U; Android 14) gzip',
+        },
+        body: JSON.stringify({
+          context: {
+            client: {
+              clientName: 'ANDROID',
+              clientVersion: '19.29.37',
+              hl: preferredLang,
+            },
+          },
+          videoId,
+        }),
+        signal: AbortSignal.timeout(6000),
+      });
+      if (playerRes.ok) {
+        const data: any = await playerRes.json();
+        const tracks = data?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+        const title = data?.videoDetails?.title;
+        const parsed = await parseCaptionTracksFromXml(tracks, title);
+        if (parsed) return parsed;
+      }
+    } catch {
+      // fall through to HTML method
+    }
+
+    // Method B: Watch page HTML fallback
+    try {
+      const watchRes = await fetch(`https://www.youtube.com/watch?v=${videoId}&hl=${preferredLang}`, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          'Accept-Language': preferredLang === 'it' ? 'it-IT,it;q=0.9,en;q=0.8' : 'en-US,en;q=0.9',
+          'Cookie': 'CONSENT=YES+cb.20210328-17-p0.en+FX+667',
+        },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!watchRes.ok) return null;
+      const html = await watchRes.text();
+
+      const titleMatch = html.match(/<title>(.*?)<\/title>/i);
+      const rawTitle = titleMatch ? titleMatch[1].replace(/\s*-\s*YouTube\s*$/i, '').trim() : undefined;
+
+      const tracksMatch = html.match(/"captionTracks":(\[[\s\S]*?\])/);
+      if (!tracksMatch) return null;
+
+      let tracks: any[] = [];
+      try {
+        tracks = JSON.parse(tracksMatch[1]);
+      } catch {
+        return null;
+      }
+      return await parseCaptionTracksFromXml(tracks, rawTitle);
+    } catch {
+      return null;
+    }
+  }
+
+  app.post('/api/gemini/youtube', async (req: Request, res: Response) => {
+    try {
+      const { url, language = 'it' } = req.body || {};
+      const videoId = extractYoutubeId(url);
+      if (!videoId) {
+        return res.status(400).json({ error: language === 'it' ? 'URL YouTube non valido.' : 'Invalid YouTube URL.' });
+      }
+
+      const cacheKey = `youtube:${language}:${videoId}`;
+      const cached = getCached(cacheKey);
+      if (cached) {
+        return res.json(cached);
+      }
+
+      const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
+      const isIt = language === 'it';
+      const prompt = isIt
+        ? `Sei un tutor accademico esperto. Analizza in modo chiaro, strutturato e approfondito questo video YouTube (${canonicalUrl}).
+Rispondi in Italiano usando Markdown pulito con queste sezioni:
+1. **Sintesi Rapida** (panoramica chiara dell'argomento centrale)
+2. **Capitoli & Concetti Chiave** (punti salienti ordinati con eventuali timestamp quando disponibili)
+3. **Punti da Ricordare per lo Studio** (definizioni, formule o takeaway essenziali)
+4. **3 Domande di Verifica (Active Recall)** per testare la comprensione del video.`
+        : `You are an expert academic tutor. Analyze this YouTube video (${canonicalUrl}) clearly and thoroughly.
+Respond in English using clean Markdown with these sections:
+1. **Quick Summary** (concise overview of the core topic)
+2. **Chapters & Key Concepts** (ordered main points with timestamps where available)
+3. **Key Study Takeaways** (definitions, formulas, or essential concepts)
+4. **3 Active Recall Questions** to test comprehension of the video.`;
+
+      // Tier 1 (FASTEST, ~3-5s): Server-side YouTube transcript + fast Gemini model
+      const subData = await fetchYoutubeTranscriptServer(videoId, language);
+      if (subData && subData.transcript.length > 40) {
+        const transcriptPrompt = `${prompt}\n\n${subData.title ? `Video Title: ${subData.title}\n` : ''}[TRANSCRIPT START]\n${subData.transcript.slice(0, 45000)}\n[TRANSCRIPT END]`;
+        const response = await withTimeout(
+          generateFastContent({
+            contents: [{ role: 'user', parts: [{ text: transcriptPrompt }] }],
+          }),
+          25000,
+          'YouTube transcript analysis'
+        );
+        if (response?.text?.trim()) {
+          const payload = { text: response.text.trim(), videoId, title: subData.title, method: 'transcript' };
+          setCached(cacheKey, payload, 600000);
+          return res.json(payload);
+        }
+      }
+
+      // Tier 2 (Fallback for videos without captions): Gemini generateContent with fileData.fileUri + 35s timeout
+      try {
+        const response = await withTimeout(
+          generateFastContent({
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  { fileData: { fileUri: canonicalUrl, mimeType: 'video/*' } },
+                  { text: prompt },
+                ],
+              },
+            ],
+          }),
+          35000,
+          'Gemini video analysis'
+        );
+        if (response?.text?.trim()) {
+          const payload = { text: response.text.trim(), videoId, method: 'filedata-video' };
+          setCached(cacheKey, payload, 600000);
+          return res.json(payload);
+        }
+      } catch (err: any) {
+        console.warn('[YouTube] generateContent fileData failed:', err?.message || err);
+      }
+
+      return res.status(422).json({
+        error: isIt
+          ? 'Impossibile analizzare questo video YouTube entro il tempo limite (potrebbe essere troppo lungo, privato, non in elenco o senza sottotitoli).'
+          : 'Unable to analyze this YouTube video within the time limit (it may be too long, private, unlisted, or have no captions).',
+      });
+    } catch (err: any) {
+      const mapped = mapApiError(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
   // 7. Health check & explicit JSON 404 for unknown /api routes
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true, mode: isProd ? 'production' : 'development' });

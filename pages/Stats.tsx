@@ -256,62 +256,74 @@ const Stats = () => {
       return 'text-amber-500';
   };
 
-  const BadgesModal = () => {
-    if (!showBadgesModal) return null;
-
-    return (
-      <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-fade-in">
-         <div className="bg-[var(--bg-card)] w-full max-w-4xl rounded-2xl border border-[var(--border)] shadow-2xl overflow-hidden max-h-[85vh] flex flex-col">
-            <div className="p-5 border-b border-[var(--border)] flex justify-between items-center bg-[var(--bg-card)] shrink-0">
-               <div>
-                   <h2 className="text-xl font-bold text-[var(--text-main)] flex items-center gap-2">
-                     <Award className="text-amber-500"/> {t('stats.badges')}
-                   </h2>
-                   <p className="text-xs text-[var(--text-muted)] mt-1">{unlockedCount} of {totalBadges} unlocked</p>
-               </div>
-               <button onClick={() => setShowBadgesModal(false)} className="bg-[var(--bg-input)] p-2 rounded-full text-[var(--text-muted)] hover:text-[var(--text-main)] transition-colors">
-                 <X size={20} />
-               </button>
-            </div>
-            
-            <div className="p-6 overflow-y-auto bg-[var(--bg-main)] custom-scrollbar">
-                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 pb-4">
-                   {allBadges.map(badge => {
-                     const isUnlocked = userBadgeIds.has(badge.id);
-                     if (badge.secret && !isUnlocked) return null; 
-                     
-                     return (
-                       <div key={badge.id} className={`relative p-4 rounded-xl border flex flex-col items-center text-center transition-all duration-300 ${isUnlocked ? 'bg-[var(--bg-card)] border-violet-500/30 shadow-md transform hover:-translate-y-1' : 'bg-[var(--bg-input)] border-[var(--border)] opacity-60'}`}>
-                          <div className={`text-4xl mb-3 ${isUnlocked ? 'animate-bounce-short' : 'grayscale blur-[1px]'}`}>
-                            {badge.icon}
-                          </div>
-                          {!isUnlocked && (
-                              <div className="absolute inset-0 flex items-center justify-center bg-[var(--bg-main)]/10 backdrop-blur-[1px] rounded-xl">
-                                  <Lock size={20} className="text-[var(--text-muted)]" />
-                              </div>
-                          )}
-                          <div className="font-bold text-[var(--text-main)] text-sm">{t(badge.name)}</div>
-                          <div className="text-[10px] text-[var(--text-muted)] mt-1 leading-tight">{t(badge.description)}</div>
-                       </div>
-                     );
-                   })}
-                   
-                   {allBadges.filter(b => b.secret && !userBadgeIds.has(b.id)).map((b, i) => (
-                       <div key={'secret-'+i} className="p-4 rounded-xl border border-[var(--border)] border-dashed flex flex-col items-center justify-center opacity-40 bg-[var(--bg-input)]">
-                           <div className="text-2xl mb-2">❓</div>
-                           <div className="text-xs font-mono">{t('stats.secret')}</div>
-                       </div>
-                   ))}
-                </div>
-            </div>
-         </div>
-      </div>
-    );
-  };
+  useEffect(() => {
+    if (!showBadgesModal) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopImmediatePropagation();
+        setShowBadgesModal(false);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [showBadgesModal]);
 
   return (
     <div className="p-8 max-w-6xl mx-auto min-h-screen">
-      <BadgesModal />
+      {showBadgesModal && (
+        <div
+          onClick={() => setShowBadgesModal(false)}
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-fade-in"
+        >
+           <div
+             onClick={(e) => e.stopPropagation()}
+             className="bg-[var(--bg-card)] w-full max-w-4xl rounded-2xl border border-[var(--border)] shadow-2xl overflow-hidden max-h-[85vh] flex flex-col"
+           >
+              <div className="p-5 border-b border-[var(--border)] flex justify-between items-center bg-[var(--bg-card)] shrink-0">
+                 <div>
+                     <h2 className="text-xl font-bold text-[var(--text-main)] flex items-center gap-2">
+                       <Award className="text-amber-500"/> {t('stats.badges')}
+                     </h2>
+                     <p className="text-xs text-[var(--text-muted)] mt-1">{unlockedCount} / {totalBadges}</p>
+                 </div>
+                 <button onClick={() => setShowBadgesModal(false)} className="bg-[var(--bg-input)] p-2 rounded-full text-[var(--text-muted)] hover:text-[var(--text-main)] transition-colors">
+                   <X size={20} />
+                 </button>
+              </div>
+              
+              <div className="p-6 overflow-y-auto bg-[var(--bg-main)] custom-scrollbar">
+                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 pb-4">
+                     {allBadges.map(badge => {
+                       const isUnlocked = userBadgeIds.has(badge.id);
+                       if (badge.secret && !isUnlocked) return null; 
+                       
+                       return (
+                         <div key={badge.id} className={`relative p-4 rounded-xl border flex flex-col items-center text-center transition-all duration-300 ${isUnlocked ? 'bg-[var(--bg-card)] border-violet-500/30 shadow-md transform hover:-translate-y-1' : 'bg-[var(--bg-input)] border-[var(--border)] opacity-60'}`}>
+                            <div className={`text-4xl mb-3 ${isUnlocked ? 'animate-bounce-short' : 'grayscale blur-[1px]'}`}>
+                              {badge.icon}
+                            </div>
+                            {!isUnlocked && (
+                                <div className="absolute inset-0 flex items-center justify-center bg-[var(--bg-main)]/10 backdrop-blur-[1px] rounded-xl">
+                                    <Lock size={20} className="text-[var(--text-muted)]" />
+                                </div>
+                            )}
+                            <div className="font-bold text-[var(--text-main)] text-sm">{badge.name}</div>
+                            <div className="text-[10px] text-[var(--text-muted)] mt-1 leading-tight">{badge.description}</div>
+                         </div>
+                       );
+                     })}
+                     
+                     {allBadges.filter(b => b.secret && !userBadgeIds.has(b.id)).map((b, i) => (
+                         <div key={'secret-'+i} className="p-4 rounded-xl border border-[var(--border)] border-dashed flex flex-col items-center justify-center opacity-40 bg-[var(--bg-input)]">
+                             <div className="text-2xl mb-2">❓</div>
+                             <div className="text-xs font-mono">{t('stats.secret')}</div>
+                         </div>
+                     ))}
+                  </div>
+              </div>
+           </div>
+        </div>
+      )}
       <PageHeader 
         title={t('stats.dashboard')} 
         subtitle={`${t('stats.level')} ${user?.level} ${t('stats.scholar')} • ${user?.xp} XP`} 
@@ -543,7 +555,7 @@ const Stats = () => {
                <div key={badge.id} className={`p-4 rounded-xl border flex flex-col items-center text-center transition-all shadow-sm relative ${isUnlocked ? 'bg-[var(--bg-card)] border-[var(--border)] hover:border-violet-500/30' : 'bg-[var(--bg-input)] border-[var(--border)] border-dashed opacity-70'}`}>
                   <div className={`text-3xl mb-2 ${isUnlocked ? '' : 'grayscale blur-[1px]'}`}>{badge.icon}</div>
                   {!isUnlocked && <div className="absolute inset-0 flex items-center justify-center"><Lock size={16} className="text-[var(--text-muted)]"/></div>}
-                  <div className="font-bold text-[var(--text-main)] text-sm">{t(badge.name)}</div>
+                  <div className="font-bold text-[var(--text-main)] text-sm">{badge.name}</div>
                </div>
              );
           })}

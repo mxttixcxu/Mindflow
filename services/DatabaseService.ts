@@ -203,12 +203,12 @@ export class DatabaseService {
     }
 
     // 3. TESTS
-    // Updated Schema to include cum_laude
-    sql += `CREATE TABLE IF NOT EXISTS tests (id TEXT PRIMARY KEY, user_id TEXT, title TEXT, date TEXT, subject TEXT, grade INTEGER, readiness INTEGER, max_score INTEGER, cfu INTEGER, cum_laude BOOLEAN, FOREIGN KEY(user_id) REFERENCES users(id));\n`;
+    // Updated Schema to include cum_laude and test_type
+    sql += `CREATE TABLE IF NOT EXISTS tests (id TEXT PRIMARY KEY, user_id TEXT, title TEXT, date TEXT, subject TEXT, grade INTEGER, readiness INTEGER, max_score INTEGER, cfu INTEGER, cum_laude BOOLEAN, test_type TEXT, FOREIGN KEY(user_id) REFERENCES users(id));\n`;
     if (this.db.tests.length > 0) {
-      sql += `INSERT INTO tests (id, user_id, title, date, subject, grade, readiness, max_score, cfu, cum_laude) VALUES\n`;
+      sql += `INSERT INTO tests (id, user_id, title, date, subject, grade, readiness, max_score, cfu, cum_laude, test_type) VALUES\n`;
       sql += this.db.tests.map(t => 
-        `('${t.id}', '${t.user_id}', '${this.escape(t.title)}', '${t.date}', '${this.escape(t.subject || '')}', ${t.grade !== undefined ? t.grade : 'NULL'}, ${t.readiness !== undefined ? t.readiness : 'NULL'}, ${t.maxScore || 30}, ${t.cfu || 6}, ${t.cumLaude ? 1 : 0})`
+        `('${t.id}', '${t.user_id}', '${this.escape(t.title)}', '${t.date}', '${this.escape(t.subject || '')}', ${t.grade !== undefined ? t.grade : 'NULL'}, ${t.readiness !== undefined ? t.readiness : 'NULL'}, ${t.maxScore || 30}, ${t.cfu || 6}, ${t.cumLaude ? 1 : 0}, '${t.type || 'real'}')`
       ).join(',\n') + ';\n\n';
     }
 
@@ -284,11 +284,12 @@ export class DatabaseService {
                 } else if (currentTable === 'tests') {
                     imported.tests?.push({
                         id: values[0], user_id: values[1], title: values[2], date: values[3], subject: values[4], 
-                        grade: values[5] === 'NULL' ? undefined : parseInt(values[5]), 
+                        grade: values[5] === 'NULL' ? undefined : parseFloat(values[5]), 
                         readiness: values[6] === 'NULL' ? undefined : parseInt(values[6]), 
-                        maxScore: parseInt(values[7]), 
-                        cfu: parseInt(values[8]),
-                        cumLaude: values[9] === '1'
+                        maxScore: parseInt(values[7]) || 30, 
+                        cfu: parseInt(values[8]) || 6,
+                        cumLaude: values[9] === '1',
+                        type: (values[10] === 'simulation' ? 'simulation' : 'real')
                     });
                 } else if (currentTable === 'projects') {
                     imported.projects?.push({

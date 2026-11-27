@@ -1,7 +1,8 @@
 
 import React, { useState, useEffect } from 'react';
 import { useStudy, generateId, getLocalDate } from '../context/StudyContext';
-import { Calendar, Layers, Activity, Clock, MoreVertical, FolderKanban, Trash2, Edit2, GraduationCap, X, Check, Archive, Plus, History, Network, CheckCircle2, Circle, Flag, Play, Zap, AlertTriangle, Target, Hash, Award, Sparkles, FileText } from 'lucide-react';
+import { parseLocalDate } from '../utils/dateUtils';
+import { Calendar, Layers, Activity, Clock, MoreVertical, FolderKanban, Trash2, Edit2, GraduationCap, X, Check, Plus, History, Network, CheckCircle2, Circle, Play, Zap, AlertTriangle, Target, Hash, Award, Sparkles, FileText } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
 import { Test, Project, Task } from '../types';
 import MermaidDiagram from '../components/MermaidDiagram';
@@ -281,9 +282,9 @@ const TestsProjects = () => {
       return code;
   };
 
-  const isPastOrToday = (dateStr: string) => {
+  const isOverdueDate = (dateStr: string) => {
       const todayStr = getLocalDate();
-      return dateStr <= todayStr;
+      return dateStr < todayStr;
   };
 
   const getPriorityStyle = (p?: string) => {
@@ -330,7 +331,9 @@ const TestsProjects = () => {
       });
 
   const renderTestCard = (test: Test, isPast: boolean) => {
-      const daysLeft = Math.ceil((new Date(test.date).getTime() - new Date().getTime()) / (1000 * 3600 * 24));
+      const todayMidnight = parseLocalDate(todayStr).getTime();
+      const testMidnight = parseLocalDate(test.date).getTime();
+      const daysLeft = Math.round((testMidnight - todayMidnight) / (1000 * 3600 * 24));
       const memHealth = getMemoryHealth(test.id);
       const max = test.maxScore || 30;
       const isSimulation = test.type === 'simulation';
@@ -733,7 +736,7 @@ const TestsProjects = () => {
                    const projectTasks = tasks.filter(t => t.projectId === project.id).sort((a,b) => (a.order||0) - (b.order||0));
                    const completedTasks = projectTasks.filter(t => t.completed).length;
                    const progress = projectTasks.length > 0 ? Math.round((completedTasks / projectTasks.length) * 100) : 0;
-                   const isPast = isPastOrToday(project.deadline) && !project.completed;
+                   const isPast = isOverdueDate(project.deadline) && !project.completed;
 
                    return (
                        <div key={project.id} className={`bg-[var(--bg-card)] rounded-2xl border transition-all ${project.completed ? 'border-[var(--border)] opacity-60' : 'border-[var(--border)] shadow-sm hover:border-violet-500/30'}`}>
@@ -790,17 +793,17 @@ const TestsProjects = () => {
                                            <MoreVertical size={18}/>
                                            {activeMenu?.id === project.id && activeMenu.type === 'project' && (
                                                <div className="absolute right-0 top-10 bg-[var(--bg-card)] border border-[var(--border)] rounded-lg shadow-xl z-50 w-40 overflow-hidden animate-fade-in">
-                                                   <div onClick={() => { setEditingItem({type: 'project', id: project.id, title: project.title, date: project.deadline}); setActiveMenu(null); }} className="w-full text-left px-4 py-2.5 text-xs text-[var(--text-main)] hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer">
+                                                   <div onClick={(e) => { e.stopPropagation(); setEditingItem({type: 'project', id: project.id, title: project.title, date: project.deadline}); setActiveMenu(null); }} className="w-full text-left px-4 py-2.5 text-xs text-[var(--text-main)] hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer">
                                                        <Edit2 size={12}/> {t('common.edit')}
                                                    </div>
-                                                   <div onClick={() => { setExpandedNotesId(expandedNotesId === project.id ? null : project.id); setNotesInput(project.description || ''); setActiveMenu(null); }} className="w-full text-left px-4 py-2.5 text-xs text-[var(--text-main)] hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer">
+                                                   <div onClick={(e) => { e.stopPropagation(); setExpandedNotesId(expandedNotesId === project.id ? null : project.id); setNotesInput(project.description || ''); setActiveMenu(null); }} className="w-full text-left px-4 py-2.5 text-xs text-[var(--text-main)] hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer">
                                                        <FileText size={12}/> {expandedNotesId === project.id ? t('projects.hideNotes') : t('projects.notes')}
                                                    </div>
-                                                   <div onClick={() => { setInlineDiagramId(inlineDiagramId === project.id ? null : project.id); setActiveMenu(null); }} className="w-full text-left px-4 py-2.5 text-xs text-[var(--text-main)] hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer">
+                                                   <div onClick={(e) => { e.stopPropagation(); setInlineDiagramId(inlineDiagramId === project.id ? null : project.id); setActiveMenu(null); }} className="w-full text-left px-4 py-2.5 text-xs text-[var(--text-main)] hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer">
                                                        <Network size={12}/> {inlineDiagramId === project.id ? t('projects.hideStructure') : t('projects.structureView')}
                                                    </div>
                                                    <div className="h-px bg-[var(--border)] mx-2 my-1"></div>
-                                                   <div onClick={() => deleteProject(project.id)} className="w-full text-left px-4 py-2.5 text-xs hover:bg-[var(--bg-hover)] text-rose-500 flex items-center gap-2 cursor-pointer">
+                                                   <div onClick={(e) => { e.stopPropagation(); deleteProject(project.id); setActiveMenu(null); }} className="w-full text-left px-4 py-2.5 text-xs hover:bg-[var(--bg-hover)] text-rose-500 flex items-center gap-2 cursor-pointer">
                                                        <Trash2 size={12}/> {t('common.delete')}
                                                    </div>
                                                </div>
@@ -874,27 +877,35 @@ const TestsProjects = () => {
                                    <form 
                                        onSubmit={(e) => handleQuickTaskAdd(e, project.id)}
                                        className="flex items-center gap-2 p-2 mt-1 rounded-lg hover:bg-[var(--bg-input)] transition-colors group"
-                                       onClick={() => !newTaskInput && setNewTaskInput({projectId: project.id, title: '', priority: 'medium'})}
+                                       onClick={() => newTaskInput?.projectId !== project.id && setNewTaskInput({projectId: project.id, title: '', priority: 'medium'})}
                                    >
-                                       <Plus size={18} className="text-[var(--text-muted)] group-hover:text-violet-500"/>
+                                       <Plus size={18} className="text-[var(--text-muted)] group-hover:text-violet-500 shrink-0"/>
                                        {newTaskInput?.projectId === project.id ? (
-                                           <div className="flex-1 flex gap-2">
+                                           <div className="flex-1 flex items-center gap-2">
                                                <input 
                                                    autoFocus
                                                    value={newTaskInput.title}
                                                    onChange={e => setNewTaskInput({...newTaskInput, title: e.target.value})}
                                                    placeholder={t('projects.addTask')}
                                                    className="flex-1 bg-transparent border-none outline-none text-sm text-[var(--text-main)] placeholder-[var(--text-muted)]"
-                                                   onBlur={() => !newTaskInput.title && setNewTaskInput(null)}
+                                                   onBlur={() => !newTaskInput.title.trim() && setNewTaskInput(null)}
                                                />
                                                <button 
                                                   type="button" 
                                                   onMouseDown={(e) => { e.preventDefault(); cyclePriority(project.id); }}
-                                                  className={`text-[9px] px-1.5 py-0.5 rounded border uppercase font-bold ${getPriorityStyle(newTaskInput.priority).text} ${getPriorityStyle(newTaskInput.priority).bg}`}
+                                                  className={`text-[9px] px-1.5 py-0.5 rounded border uppercase font-bold ${getPriorityStyle(newTaskInput.priority).text} ${getPriorityStyle(newTaskInput.priority).bg} ${getPriorityStyle(newTaskInput.priority).border}`}
                                                >
-                                                   {newTaskInput.priority}
+                                                   {t(`tasks.priority.${newTaskInput.priority}`)}
                                                </button>
-                                               <button type="submit" className="hidden"></button>
+                                               <button
+                                                  type="submit"
+                                                  onMouseDown={(e) => e.preventDefault()}
+                                                  disabled={!newTaskInput.title.trim()}
+                                                  className="p-1 rounded bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white transition-colors"
+                                                  title={t('common.save')}
+                                               >
+                                                   <Check size={12} />
+                                               </button>
                                            </div>
                                        ) : (
                                            <span className="text-sm text-[var(--text-muted)] cursor-text flex-1">{t('projects.addTask')}</span>

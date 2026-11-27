@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useStudy, generateId, getLocalDate } from '../context/StudyContext';
 import { generateFlashcards, generateQuiz, evaluateQuiz } from '../services/geminiService';
 import { Layers, Upload, RefreshCw, Brain, Rotate3D, Sparkles, CheckCircle, GraduationCap, X, FileQuestion, ThumbsUp, ThumbsDown, FileText, PenLine, BookOpen, Target, AlertCircle, ArrowRight, Check } from 'lucide-react';
@@ -16,7 +16,7 @@ const DEMO_CARDS = [
 type StudyMode = 'upload' | 'selection' | 'flashcards' | 'quiz_taking' | 'quiz_results';
 
 const CardStudy = () => {
-  const { t, settings, tests, addTest } = useStudy(); 
+  const { t, settings, tests, addTest, isFocusSessionActive } = useStudy(); 
   const { updateUserStats } = useAuth();
   
   const [mode, setMode] = useState<StudyMode>('upload');
@@ -173,28 +173,59 @@ const CardStudy = () => {
       }
   };
 
-  const handleRateCard = (rating: 'again' | 'good') => {
+  const handleRateCard = useCallback((rating: 'again' | 'good') => {
       setIsFlipped(false);
       
       setTimeout(() => {
           setCardQueue(prev => {
+              if (prev.length === 0) return prev;
               const current = prev[0];
               const rest = prev.slice(1);
               
               if (rating === 'again') {
                   const insertIndex = Math.min(rest.length, 3);
-                  const newQueue = [...rest.slice(0, insertIndex), current, ...rest.slice(insertIndex)];
-                  return newQueue;
+                  return [...rest.slice(0, insertIndex), current, ...rest.slice(insertIndex)];
               } else {
                   return rest;
               }
           });
       }, 150);
-  };
+  }, []);
 
-  if (mode === 'flashcards' && cardQueue.length === 0 && cards.length > 0 && !sessionCompleted) {
-      setSessionCompleted(true);
-  }
+  // Safely mark session completed in effect (never during render)
+  useEffect(() => {
+      if (mode === 'flashcards' && cardQueue.length === 0 && cards.length > 0 && !sessionCompleted) {
+          setSessionCompleted(true);
+      }
+  }, [mode, cardQueue.length, cards.length, sessionCompleted]);
+
+  // Keyboard shortcuts for Flashcard Study (Space = flip, 1/Left = Again, 2/Right = Good)
+  useEffect(() => {
+      if (mode !== 'flashcards' || sessionCompleted) return;
+      const onKeyDown = (e: KeyboardEvent) => {
+          const tag = (e.target as HTMLElement)?.tagName;
+          if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+          if (e.code === 'Space') {
+              e.preventDefault();
+              setIsFlipped(prev => !prev);
+          } else if (isFlipped && (e.key === '1' || e.key === 'ArrowLeft')) {
+              e.preventDefault();
+              handleRateCard('again');
+          } else if (isFlipped && (e.key === '2' || e.key === 'ArrowRight')) {
+              e.preventDefault();
+              handleRateCard('good');
+          }
+      };
+      window.addEventListener('keydown', onKeyDown);
+      return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mode, sessionCompleted, isFlipped, handleRateCard]);
+
+  const restartDeck = () => {
+      const initialIndices = cards.map((_, i) => i);
+      setCardQueue(shuffleArray(initialIndices));
+      setIsFlipped(false);
+      setSessionCompleted(false);
+  };
 
   const handleGenerateQuiz = async () => {
       const payloadFiles = getPayloadFiles();
@@ -515,13 +546,18 @@ const CardStudy = () => {
                   <div className="w-24 h-24 bg-emerald-500/10 text-emerald-500 rounded-full flex items-center justify-center mb-6">
                       <CheckCircle size={48} />
                   </div>
-                  <h2 className="text-3xl font-bold text-[var(--text-main)] mb-2">Padronanza Raggiunta</h2>
+                  <h2 className="text-3xl font-bold text-[var(--text-main)] mb-2">{t('cardStudy.masteryReached')}</h2>
                   <p className="text-[var(--text-muted)] mb-8 max-w-md">
-                      Hai completato la revisione di tutte le <strong className="text-emerald-400">{cards.length} flashcard</strong> generate per coprire ogni concetto dell'argomento.
+                      {t('cardStudy.allConceptsMastered')} (<strong className="text-emerald-400">{cards.length}</strong>)
                   </p>
-                  <button onClick={resetAll} className="px-8 py-3 bg-[var(--text-main)] text-[var(--bg-main)] rounded-xl font-bold hover:opacity-90">
-                      {t('cardStudy.return')}
-                  </button>
+                  <div className="flex items-center gap-3">
+                    <button onClick={restartDeck} className="px-6 py-3 bg-violet-600 hover:bg-violet-500 text-white rounded-xl font-bold transition-colors flex items-center gap-2">
+                        <RefreshCw size={16} /> {t('cardStudy.restartDeck')}
+                    </button>
+                    <button onClick={resetAll} className="px-6 py-3 bg-[var(--text-main)] text-[var(--bg-main)] rounded-xl font-bold hover:opacity-90">
+                        {t('cardStudy.return')}
+                    </button>
+                  </div>
               </div>
           );
       }
@@ -615,7 +651,11 @@ const CardStudy = () => {
                     </button>
                 </div>
 
-                <button onClick={resetAll} className="mt-8 text-xs text-[var(--text-muted)] hover:text-rose-500 transition-colors flex items-center gap-2 px-4 py-2 rounded-lg border border-transparent hover:border-rose-500/20">
+                <p className="mt-4 text-[10px] font-mono text-[var(--text-muted)] opacity-60">
+                    {t('cardStudy.keyboardHint')}
+                </p>
+
+                <button onClick={resetAll} className="mt-4 text-xs text-[var(--text-muted)] hover:text-rose-500 transition-colors flex items-center gap-2 px-4 py-2 rounded-lg border border-transparent hover:border-rose-500/20">
                     <RefreshCw size={12}/> {t('cardStudy.discard')}
                 </button>
             </div>
@@ -723,12 +763,12 @@ const CardStudy = () => {
                   ))}
               </div>
 
-              <div className="fixed bottom-0 left-0 w-full p-4 bg-[var(--bg-card)] border-t border-[var(--border)] z-20 flex justify-center shadow-2xl">
+              <div className={`fixed bottom-0 right-0 p-4 bg-[var(--bg-card)]/95 backdrop-blur-md border-t border-[var(--border)] z-20 flex justify-center shadow-2xl transition-all duration-300 ${isFocusSessionActive ? 'left-0' : 'left-20 md:left-64'}`}>
                   <button 
                     onClick={submitQuiz}
                     className="bg-emerald-600 hover:bg-emerald-700 text-white px-8 py-3 rounded-xl font-bold flex items-center gap-2 shadow-lg shadow-emerald-500/20 transition-all transform hover:scale-105"
                   >
-                      <CheckCircle size={20} /> {t('cardStudy.submitExam')} ({questions.length} domande)
+                      <CheckCircle size={20} /> {t('cardStudy.submitExam')} ({answeredCount}/{questions.length})
                   </button>
               </div>
           </div>

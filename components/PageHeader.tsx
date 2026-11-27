@@ -1,6 +1,6 @@
 import React from 'react';
 import { useTimer, useStudy } from '../context/StudyContext';
-import { Timer, Hexagon, Focus } from 'lucide-react';
+import { Timer, Focus } from 'lucide-react';
 
 interface PageHeaderProps {
   title: React.ReactNode;
@@ -11,7 +11,7 @@ interface PageHeaderProps {
 
 const PageHeader: React.FC<PageHeaderProps> = ({ title, icon: Icon, subtitle, extra }) => {
   const { timer, setTimerVisibility } = useTimer();
-  const { isFocusSessionActive, toggleFocusSession } = useStudy();
+  const { isFocusSessionActive, toggleFocusSession, t } = useStudy();
 
   const getTimerStyles = () => {
     if (!timer.isActive) {
@@ -30,7 +30,7 @@ const PageHeader: React.FC<PageHeaderProps> = ({ title, icon: Icon, subtitle, ex
   };
 
   return (
-    <header className="mb-6 flex items-start justify-between border-b border-[var(--border)] pb-4 bg-[var(--bg-main)] z-20 sticky top-0 pt-4 -mt-4 gap-4">
+    <header className={`mb-6 flex items-start justify-between border-b border-[var(--border)] pb-4 bg-[var(--bg-main)] z-20 pt-4 -mt-4 gap-4 ${isFocusSessionActive ? 'static' : 'sticky top-0'}`}>
       <div>
         <h1 className="text-2xl font-bold text-[var(--text-main)] flex items-center gap-3">
           {Icon && <Icon className="text-[var(--text-muted)]" size={24} />}
@@ -48,10 +48,10 @@ const PageHeader: React.FC<PageHeaderProps> = ({ title, icon: Icon, subtitle, ex
               ? 'bg-violet-500/20 text-violet-300 border-violet-500/40'
               : 'bg-[var(--bg-card)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text-main)] hover:border-[var(--text-muted)]'
           }`}
-          title="Toggle Minimalist Focus Session (Ctrl+Shift+F / Esc)"
+          title="Ctrl+Shift+F / Esc"
         >
           <Focus size={14} className={isFocusSessionActive ? 'text-violet-400 animate-pulse' : ''} />
-          <span className="hidden sm:inline">{isFocusSessionActive ? 'Exit Focus' : 'Focus Mode'}</span>
+          <span className="hidden sm:inline">{isFocusSessionActive ? t('focus.exit') : t('nav.focusSession')}</span>
         </button>
 
         <button 
@@ -61,7 +61,7 @@ const PageHeader: React.FC<PageHeaderProps> = ({ title, icon: Icon, subtitle, ex
           <Timer size={16} />
           {timer.isActive 
             ? `${Math.floor(timer.timeLeft / 60)}:${(timer.timeLeft % 60).toString().padStart(2, '0')}` 
-            : 'Quick Focus'
+            : t('nav.timer')
           }
         </button>
       </div>
