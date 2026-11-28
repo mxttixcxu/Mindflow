@@ -4,9 +4,10 @@ import { useAuth } from './AuthContext';
 import { translations } from '../utils/translations';
 import { normalizeDate, addDaysToLocalDate } from '../utils/dateUtils';
 import { SOUND_FILES, getAdjustedVolume, playTimerChime } from '../utils/soundConfig';
+import { calculateSM2, SM2Rating } from '../utils/sm2';
 import { 
   Task, Test, Project, Session, StudyDNA, Stats, AppSettings, PageDrafts, 
-  TimerState, ChatSession, ChatMessage, SoundType, Badge 
+  TimerState, ChatSession, ChatMessage, SoundType, Badge, FlashcardDeck, Flashcard, AccentColor
 } from '../types';
 
 // Exported Utilities
@@ -99,6 +100,7 @@ interface StudyContextType {
   tests: Test[];
   projects: Project[];
   sessions: Session[];
+  decks: FlashcardDeck[];
   stats: Stats;
   
   // Actions
@@ -125,6 +127,15 @@ interface StudyContextType {
 
   addSession: (session: Session) => void;
   updateSession: (id: string, updates: Partial<Session>) => void;
+
+  // Flashcard Decks (SM-2)
+  addDeck: (deck: FlashcardDeck) => void;
+  updateDeck: (id: string, updates: Partial<FlashcardDeck>) => void;
+  deleteDeck: (id: string) => void;
+  addCardsToDeck: (deckId: string, cards: Flashcard[]) => void;
+  updateCardInDeck: (deckId: string, cardId: string, updates: Partial<Flashcard>) => void;
+  deleteCardFromDeck: (deckId: string, cardId: string) => void;
+  reviewCardInDeck: (deckId: string, cardId: string, rating: SM2Rating) => Flashcard | null;
 
   // Focus Session
   isFocusSessionActive: boolean;
@@ -206,6 +217,7 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const [tests, setTests] = useState<Test[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
+  const [decks, setDecks] = useState<FlashcardDeck[]>([]);
   
   const [isFocusSessionActive, setIsFocusSessionActive] = useState<boolean>(() => {
       try {
@@ -220,14 +232,23 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const currentChatSessionIdRef = useRef<string | null>(null);
   const [currentChatHistory, setCurrentChatHistory] = useState<ChatMessage[]>([]);
 
-  const [settings, setSettings] = useState<AppSettings>(() => ({
-      theme: 'dark', 
-      language: 'it', 
-      notifications: true,
-      focusDuration: 25, 
-      shortBreakDuration: 5, 
-      longBreakDuration: 15
-  }));
+  const [settings, setSettings] = useState<AppSettings>(() => {
+      let savedAccent: AccentColor = 'violet';
+      try {
+          const a = localStorage.getItem('mindflow_accent') as AccentColor | null;
+          if (a && ['violet', 'emerald', 'blue', 'amber', 'rose'].includes(a)) savedAccent = a;
+      } catch {}
+      return {
+          theme: 'dark', 
+          accentColor: savedAccent,
+          language: 'it', 
+          notifications: true,
+          focusDuration: 25, 
+          shortBreakDuration: 5, 
+          longBreakDuration: 15,
+          targetCfu: 180
+      };
+  });
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   
   const [drafts, setDrafts] = useState<PageDrafts>({ brainstormInput: '', chatInput: '', cardStudyCards: [] });
@@ -562,6 +583,7 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         setTests(dbService.getTests(user.id));
         setProjects(dbService.getProjects(user.id));
         setSessions(dbService.getSessions(user.id));
+        setDecks(dbService.getFlashcardDecks(user.id));
         setChatSessions(dbService.getChatSessions(user.id));
         
         const savedSettings = localStorage.getItem(`settings_${user.id}`);
@@ -576,13 +598,13 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             } catch {}
         }
     } else {
-        setTasks([]); setTests([]); setProjects([]); setSessions([]);
+        setTasks([]); setTests([]); setProjects([]); setSessions([]); setDecks([]);
         stopAudio();
         setIsSoundMenuOpen(false);
     }
   }, [user, stopAudio]);
 
-  // Apply Theme Side Effect
+  // Apply Theme & Accent Color Side Effects
   useEffect(() => {
       if (settings.theme === 'light') {
           document.body.classList.add('light-mode');
@@ -590,6 +612,12 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           document.body.classList.remove('light-mode');
       }
   }, [settings.theme]);
+
+  useEffect(() => {
+      const accent = settings.accentColor || 'violet';
+      document.documentElement.setAttribute('data-accent', accent);
+      try { localStorage.setItem('mindflow_accent', accent); } catch {}
+  }, [settings.accentColor]);
 
   // Sync Chat History
   useEffect(() => {
@@ -989,6 +1017,90 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     setSessions(newSessions);
   }, [user]);
 
+  // FLASHCARD DECKS (SM-2 PERSISTENT LIBRARY)
+  const addDeck = useCallback((deck: FlashcardDeck) => {
+    if (!user) return;
+    const current = dbService.getFlashcardDecks(user.id);
+    const next = [deck, ...current];
+    dbService.setFlashcardDecks(user.id, next);
+    setDecks(next);
+  }, [user]);
+
+  const updateDeck = useCallback((id: string, updates: Partial<FlashcardDeck>) => {
+    if (!user) return;
+    const current = dbService.getFlashcardDecks(user.id);
+    const next = current.map(d => d.id === id ? { ...d, ...updates, updatedAt: Date.now() } : d);
+    dbService.setFlashcardDecks(user.id, next);
+    setDecks(next);
+  }, [user]);
+
+  const deleteDeck = useCallback((id: string) => {
+    if (!user) return;
+    const current = dbService.getFlashcardDecks(user.id);
+    const next = current.filter(d => d.id !== id);
+    dbService.setFlashcardDecks(user.id, next);
+    setDecks(next);
+  }, [user]);
+
+  const addCardsToDeck = useCallback((deckId: string, newCards: Flashcard[]) => {
+    if (!user || newCards.length === 0) return;
+    const current = dbService.getFlashcardDecks(user.id);
+    const next = current.map(d =>
+      d.id === deckId ? { ...d, cards: [...d.cards, ...newCards], updatedAt: Date.now() } : d
+    );
+    dbService.setFlashcardDecks(user.id, next);
+    setDecks(next);
+  }, [user]);
+
+  const updateCardInDeck = useCallback((deckId: string, cardId: string, updates: Partial<Flashcard>) => {
+    if (!user) return;
+    const current = dbService.getFlashcardDecks(user.id);
+    const next = current.map(d =>
+      d.id === deckId
+        ? {
+            ...d,
+            cards: d.cards.map(c => c.id === cardId ? { ...c, ...updates } : c),
+            updatedAt: Date.now()
+          }
+        : d
+    );
+    dbService.setFlashcardDecks(user.id, next);
+    setDecks(next);
+  }, [user]);
+
+  const deleteCardFromDeck = useCallback((deckId: string, cardId: string) => {
+    if (!user) return;
+    const current = dbService.getFlashcardDecks(user.id);
+    const next = current.map(d =>
+      d.id === deckId
+        ? { ...d, cards: d.cards.filter(c => c.id !== cardId), updatedAt: Date.now() }
+        : d
+    );
+    dbService.setFlashcardDecks(user.id, next);
+    setDecks(next);
+  }, [user]);
+
+  const reviewCardInDeck = useCallback((deckId: string, cardId: string, rating: SM2Rating): Flashcard | null => {
+    if (!user) return null;
+    const current = dbService.getFlashcardDecks(user.id);
+    let updatedCard: Flashcard | null = null;
+    const next = current.map(d => {
+      if (d.id !== deckId) return d;
+      return {
+        ...d,
+        updatedAt: Date.now(),
+        cards: d.cards.map(c => {
+          if (c.id !== cardId) return c;
+          updatedCard = calculateSM2(c, rating, getLocalDate());
+          return updatedCard;
+        })
+      };
+    });
+    dbService.setFlashcardDecks(user.id, next);
+    setDecks(next);
+    return updatedCard;
+  }, [user]);
+
   // FOCUS SESSION ACTIONS
   const toggleFocusSession = useCallback(() => {
       setIsFocusSessionActive(prev => {
@@ -1213,11 +1325,12 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   // Memoize StudyContext Value to prevent re-renders when Timer updates
   const studyValue = useMemo(() => ({
-      tasks, tests, projects, sessions, stats,
+      tasks, tests, projects, sessions, decks, stats,
       addTasks, addTask, updateTaskTitle, updateTaskPriority, updateTaskDate, toggleTaskComplete, deleteTask, clearCompletedTasks, batchUpdateTasks, reorderTasks,
       addTests, addTest, updateTest, deleteTest,
       addProjects, addProject, updateProject, deleteProject,
       addSession, updateSession,
+      addDeck, updateDeck, deleteDeck, addCardsToDeck, updateCardInDeck, deleteCardFromDeck, reviewCardInDeck,
       isFocusSessionActive, toggleFocusSession, setFocusSessionActive, exitFocusSession,
       chatSessions, currentChatSessionId, currentChatHistory, createNewChatSession, selectChatSession, deleteChatSession, renameChatSession, addChatMessage, clearChat,
       settings, updateSettings, isSettingsOpen, setIsSettingsOpen, importDatabase, compressDatabase, getStorageUsage,
@@ -1229,13 +1342,14 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       getAllBadges, triggerEasterEgg, markBrainstormUsed,
       t
   }), [
-      tasks, tests, projects, sessions, isFocusSessionActive, stats, chatSessions, currentChatSessionId, currentChatHistory, settings, isSettingsOpen, drafts, 
+      tasks, tests, projects, sessions, decks, isFocusSessionActive, stats, chatSessions, currentChatSessionId, currentChatHistory, settings, isSettingsOpen, drafts, 
       isSoundMenuOpen, currentSound, isSoundPlaying, activeSounds, isMixMode, soundVolume, soundLoading, soundError, soundTimerDuration, soundTimeLeft,
       user, settings.language,
       addTasks, addTask, updateTaskTitle, updateTaskPriority, updateTaskDate, toggleTaskComplete, deleteTask, clearCompletedTasks, batchUpdateTasks, reorderTasks,
       addTests, addTest, updateTest, deleteTest,
       addProjects, addProject, updateProject, deleteProject,
       addSession, updateSession,
+      addDeck, updateDeck, deleteDeck, addCardsToDeck, updateCardInDeck, deleteCardFromDeck, reviewCardInDeck,
       toggleFocusSession, setFocusSessionActive, exitFocusSession,
       updateSettings, updateDraft,
       setSoundVolume, playSound, toggleSound, setLayerVolume, applySoundPreset, stopAudio, t

@@ -164,6 +164,7 @@ export const translations = {
       analyze: "Analyze",
       downloading: "Downloading Transcript...",
       modes: {
+        actionPlan: "Action Plan",
         feynman: "Explain-It",
         schema: "Visual Schema",
         quiz: "Quiz Me",
@@ -171,8 +172,16 @@ export const translations = {
         chatPdf: "Chat with PDF"
       },
       prompts: {
+        actionPlan: "Create a study plan with concrete tasks to add to my calendar for: ",
         feynman: "Explain this topic like I'm 5 years old: ",
         schema: "Create a visual schema (Mermaid) about: "
+      },
+      actions: {
+        cardTitle: "Suggested MindFlow Actions",
+        confirmBtn: "Confirm & Add to MindFlow",
+        applied: "Added to MindFlow",
+        appliedToast: "Actions added to MindFlow!",
+        preparing: "Preparing quick actions..."
       },
       disclaimer: "MindFlow AI can make mistakes. Check important info.",
       emptyState: "Ready to optimize your learning.",
@@ -212,7 +221,9 @@ export const translations = {
       yourAnswer: "Your Answer",
       correctAnswer: "Correct Answer",
       again: "Again",
+      hard: "Hard",
       good: "Good",
+      easy: "Easy",
       adaptiveNotice: "Adaptive Full Coverage: The AI dynamically generates all necessary flashcards or exam questions to exhaustively cover every single concept of the topic, without arbitrary fixed caps.",
       topicFocusLabel: "Topic or Conceptual Focus",
       topicFocusHint: "Specify or refine the subject matter so the AI can cover every concept and nuance.",
@@ -229,7 +240,44 @@ export const translations = {
       cardsLeft: "cards left",
       masteryReached: "Mastery Reached",
       restartDeck: "Study Deck Again",
-      keyboardHint: "Space: Flip • 1 / ←: Again • 2 / →: Good"
+      keyboardHint: "Space: Flip • 1 / ←: Again • 2 / →: Good",
+      sm2KeyboardHint: "Space: Flip • 1: Again • 2: Hard • 3: Good • 4: Easy",
+      libraryTitle: "My Flashcard Decks",
+      dueToday: "due today",
+      dueShort: "due",
+      caughtUp: "All caught up",
+      importCsv: "Import CSV (Anki)",
+      exportCsv: "Export CSV (Anki)",
+      newDeck: "New Deck",
+      deckTitleLabel: "Deck Name",
+      deckTitlePlaceholder: "e.g. Calculus II Formulas",
+      linkExamOptional: "Link to an Exam (Optional)",
+      noDecksYet: "No saved flashcard decks yet.",
+      noDecksHint: "Generate a deck with AI below, create one manually, or import a CSV from Anki.",
+      cardsCount: "cards",
+      mastered: "mastered",
+      reviewNow: "Review",
+      studyAll: "Study All",
+      editDeck: "Edit Cards",
+      aiGeneratorTitle: "AI Deck & Exam Generator",
+      notesOptional: "Lecture Notes / Syllabus (Optional)",
+      continueToMode: "Continue to Study Mode",
+      autoSaveLibrary: "Auto-saved to your SM-2 Library",
+      addCard: "Add Card",
+      searchCards: "Search cards...",
+      noCardsInDeck: "No cards yet. Add one above or import a CSV!",
+      questionsWord: "Questions",
+      openEndedPlaceholder: "Write your analytical answer or code here...",
+      deckCreated: "New deck created!",
+      deckDeleted: "Deck deleted.",
+      deleteDeckConfirm: "Delete deck",
+      deckSavedToLibrary: "Deck saved to library:",
+      emptyDeckWarning: "This deck has no cards yet.",
+      csvExported: "CSV exported (Anki compatible)!",
+      csvImportError: "No valid Front/Back rows found in the CSV file.",
+      cardsImported: "cards imported from CSV!",
+      cardAdded: "Card added to deck.",
+      cardUpdated: "Card updated."
     },
     activeSession: {
       context: "Context (Time)",
@@ -372,7 +420,32 @@ export const translations = {
       distractionFree: "Distraction Free",
       tasksAndConsistency: "Tasks + Consistency",
       avgRating: "Avg Rating",
-      totalStudyTime: "Total Study Time"
+      totalStudyTime: "Total Study Time",
+      heatmap: {
+        title: "Study Consistency Heatmap",
+        activeDays: "active days",
+        bestDay: "Best day",
+        less: "Less",
+        more: "More"
+      },
+      weeklyChart: {
+        title: "Weekly Study Hours",
+        subtitle: "Last 8 weeks",
+        avg: "Avg",
+        hours: "Hours",
+        thisWeek: "This week"
+      },
+      simulator: {
+        title: "GPA & Graduation Base Simulator (/110)",
+        subtitle: "Track earned credits and simulate how upcoming exams impact your weighted average and graduation score.",
+        targetCfu: "Target CFU",
+        graduationBase: "Graduation Base",
+        cfuProgress: "Credits Progress",
+        hypotheticalExam: "Hypothetical Exam (Optional)",
+        examPlaceholder: "e.g. Operating Systems",
+        examDefault: "Simulated Exam",
+        addSim: "Simulate"
+      }
     },
     focus: {
       label: "Focus Session",
@@ -401,6 +474,14 @@ export const translations = {
       title: "Settings",
       appearance: "Appearance",
       theme: "Theme",
+      accentColor: "Accent Color",
+      accents: {
+        violet: "Violet",
+        emerald: "Emerald",
+        blue: "Blue",
+        amber: "Amber",
+        rose: "Rose"
+      },
       preferences: "Preferences",
       language: "Language",
       notifications: "Notifications",
@@ -713,6 +794,7 @@ export const translations = {
       analyze: "Analizza",
       downloading: "Scaricamento Trascrizione...",
       modes: {
+        actionPlan: "Piano Azioni",
         feynman: "Spiegamelo",
         schema: "Schema Visivo",
         quiz: "Interrogami",
@@ -720,8 +802,16 @@ export const translations = {
         chatPdf: "Chat con PDF"
       },
       prompts: {
+        actionPlan: "Crea un piano di studio con attività concrete da aggiungere al calendario per: ",
         feynman: "Spiega questo argomento come se avessi 5 anni: ",
         schema: "Crea uno schema visivo (Mermaid) su: "
+      },
+      actions: {
+        cardTitle: "Azioni Rapide Proposte",
+        confirmBtn: "Conferma e Aggiungi a MindFlow",
+        applied: "Aggiunto a MindFlow",
+        appliedToast: "Elementi aggiunti a MindFlow!",
+        preparing: "Preparazione azioni rapide..."
       },
       disclaimer: "MindFlow AI può commettere errori. Verifica le informazioni importanti.",
       emptyState: "Pronto a ottimizzare il tuo apprendimento.",
@@ -761,7 +851,9 @@ export const translations = {
       yourAnswer: "La tua Risposta",
       correctAnswer: "Risposta Corretta",
       again: "Ripeti",
-      good: "Bene",
+      hard: "Difficile",
+      good: "Buono",
+      easy: "Facile",
       adaptiveNotice: "Copertura Completa Adattiva: L'AI genera tutte le domande e flashcards necessarie per coprire l'intero argomento senza limiti prefissati (nessun vincolo fisso a 20).",
       topicFocusLabel: "Argomento o Focus Concettuale",
       topicFocusHint: "Specifica o affina l'argomento per guidare l'AI nella copertura esaustiva di tutti i concetti e sfumature.",
@@ -778,7 +870,44 @@ export const translations = {
       cardsLeft: "carte rimaste",
       masteryReached: "Padronanza Raggiunta",
       restartDeck: "Ripeti Mazzo",
-      keyboardHint: "Spazio: Gira • 1 / ←: Ripeti • 2 / →: Bene"
+      keyboardHint: "Spazio: Gira • 1 / ←: Ripeti • 2 / →: Bene",
+      sm2KeyboardHint: "Spazio: Gira • 1: Ripeti • 2: Difficile • 3: Buono • 4: Facile",
+      libraryTitle: "La Mia Libreria Mazzi",
+      dueToday: "da ripassare oggi",
+      dueShort: "da ripassare",
+      caughtUp: "In pari",
+      importCsv: "Importa CSV (Anki)",
+      exportCsv: "Esporta CSV (Anki)",
+      newDeck: "Nuovo Mazzo",
+      deckTitleLabel: "Nome del Mazzo",
+      deckTitlePlaceholder: "es. Formule Analisi 2",
+      linkExamOptional: "Collega a un Esame (Opzionale)",
+      noDecksYet: "Nessun mazzo di flashcard salvato.",
+      noDecksHint: "Genera un mazzo con l'AI qui sotto, creane uno manualmente oppure importa un CSV da Anki.",
+      cardsCount: "carte",
+      mastered: "assimilate",
+      reviewNow: "Ripassa",
+      studyAll: "Studia Tutte",
+      editDeck: "Modifica Carte",
+      aiGeneratorTitle: "Generatore AI (Mazzi & Esami)",
+      notesOptional: "Appunti / Programma di Studio (Opzionale)",
+      continueToMode: "Procedi alla Scelta Modalità",
+      autoSaveLibrary: "Salvato automaticamente nella Libreria SM-2",
+      addCard: "Aggiungi Carta",
+      searchCards: "Cerca nelle carte...",
+      noCardsInDeck: "Nessuna carta in questo mazzo. Aggiungine una sopra o importa un file CSV!",
+      questionsWord: "Domande",
+      openEndedPlaceholder: "Scrivi la tua risposta analitica o codice qui...",
+      deckCreated: "Nuovo mazzo creato!",
+      deckDeleted: "Mazzo eliminato.",
+      deleteDeckConfirm: "Eliminare definitivamente il mazzo",
+      deckSavedToLibrary: "Mazzo salvato nella libreria:",
+      emptyDeckWarning: "Questo mazzo non contiene ancora carte.",
+      csvExported: "File CSV esportato (compatibile con Anki)!",
+      csvImportError: "Nessuna riga valida Fronte/Retro trovata nel file CSV.",
+      cardsImported: "carte importate dal CSV!",
+      cardAdded: "Carta aggiunta al mazzo.",
+      cardUpdated: "Carta aggiornata."
     },
     activeSession: {
       context: "Contesto (Orario)",
@@ -921,7 +1050,32 @@ export const translations = {
       distractionFree: "Senza Distrazioni",
       tasksAndConsistency: "Attività & Costanza",
       avgRating: "Valutazione Media",
-      totalStudyTime: "Tempo Totale di Studio"
+      totalStudyTime: "Tempo Totale di Studio",
+      heatmap: {
+        title: "Heatmap Costanza di Studio",
+        activeDays: "giorni attivi",
+        bestDay: "Record giornaliero",
+        less: "Meno",
+        more: "Più"
+      },
+      weeklyChart: {
+        title: "Ore di Studio Settimanali",
+        subtitle: "Ultime 8 settimane",
+        avg: "Media",
+        hours: "Ore",
+        thisWeek: "Questa settimana"
+      },
+      simulator: {
+        title: "Simulatore Media & Base di Laurea (/110)",
+        subtitle: "Monitora i CFU conseguiti e simula come i prossimi esami cambiano media ponderata e voto di partenza.",
+        targetCfu: "Obiettivo CFU",
+        graduationBase: "Base di Laurea",
+        cfuProgress: "Avanzamento CFU",
+        hypotheticalExam: "Esame Ipotetico (Opzionale)",
+        examPlaceholder: "es. Sistemi Operativi",
+        examDefault: "Esame Simulato",
+        addSim: "Simula"
+      }
     },
     focus: {
       label: "Sessione Focus",
@@ -950,6 +1104,14 @@ export const translations = {
       title: "Impostazioni",
       appearance: "Aspetto",
       theme: "Tema",
+      accentColor: "Colore Accento",
+      accents: {
+        violet: "Viola",
+        emerald: "Smeraldo",
+        blue: "Blu",
+        amber: "Ambra",
+        rose: "Rosa"
+      },
       preferences: "Preferenze",
       language: "Lingua",
       notifications: "Notifiche",

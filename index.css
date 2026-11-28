@@ -5,6 +5,77 @@
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
+/* --- DYNAMIC ACCENT COLOR THEMES (overrides Tailwind v4 violet/indigo accent tokens globally) --- */
+:root[data-accent="violet"],
+:root {
+  --accent: #8b5cf6;
+  --accent-glow: rgba(139, 92, 246, 0.14);
+}
+
+:root[data-accent="emerald"] {
+  --accent: #10b981;
+  --accent-glow: rgba(16, 185, 129, 0.14);
+  --color-violet-100: #d1fae5;
+  --color-violet-200: #a7f3d0;
+  --color-violet-300: #6ee7b7;
+  --color-violet-400: #34d399;
+  --color-violet-500: #10b981;
+  --color-violet-600: #059669;
+  --color-violet-700: #047857;
+  --color-violet-900: #064e3b;
+  --color-indigo-400: #2dd4bf;
+  --color-indigo-500: #14b8a6;
+  --color-indigo-600: #0d9488;
+}
+
+:root[data-accent="blue"] {
+  --accent: #3b82f6;
+  --accent-glow: rgba(59, 130, 246, 0.14);
+  --color-violet-100: #dbeafe;
+  --color-violet-200: #bfdbfe;
+  --color-violet-300: #93c5fd;
+  --color-violet-400: #60a5fa;
+  --color-violet-500: #3b82f6;
+  --color-violet-600: #2563eb;
+  --color-violet-700: #1d4ed8;
+  --color-violet-900: #1e3a8a;
+  --color-indigo-400: #38bdf8;
+  --color-indigo-500: #0ea5e9;
+  --color-indigo-600: #0284c7;
+}
+
+:root[data-accent="amber"] {
+  --accent: #f59e0b;
+  --accent-glow: rgba(245, 158, 11, 0.14);
+  --color-violet-100: #fef3c7;
+  --color-violet-200: #fde68a;
+  --color-violet-300: #fcd34d;
+  --color-violet-400: #fbbf24;
+  --color-violet-500: #f59e0b;
+  --color-violet-600: #d97706;
+  --color-violet-700: #b45309;
+  --color-violet-900: #78350f;
+  --color-indigo-400: #fb923c;
+  --color-indigo-500: #f97316;
+  --color-indigo-600: #ea580c;
+}
+
+:root[data-accent="rose"] {
+  --accent: #f43f5e;
+  --accent-glow: rgba(244, 63, 94, 0.14);
+  --color-violet-100: #ffe4e6;
+  --color-violet-200: #fecdd3;
+  --color-violet-300: #fda4af;
+  --color-violet-400: #fb7185;
+  --color-violet-500: #f43f5e;
+  --color-violet-600: #e11d48;
+  --color-violet-700: #be123c;
+  --color-violet-900: #881337;
+  --color-indigo-400: #f472b6;
+  --color-indigo-500: #ec4899;
+  --color-indigo-600: #db2777;
+}
+
 @keyframes fadeIn {
   from { opacity: 0; }
   to { opacity: 1; }
@@ -28,6 +99,11 @@
 @keyframes bounceShort {
   0%, 100% { transform: translateY(0); }
   50% { transform: translateY(-4px); }
+}
+
+@keyframes toastShrink {
+  from { width: 100%; }
+  to { width: 0%; }
 }
 
 .animate-fade-in {

@@ -132,14 +132,40 @@ export interface TimerState {
   endTime?: number; // Timestamp for drift-proof calculation
 }
 
+export type AccentColor = 'violet' | 'emerald' | 'blue' | 'amber' | 'rose';
+
+export interface Flashcard {
+  id: string;
+  front: string;
+  back: string;
+  easeFactor: number;
+  interval: number;
+  repetitions: number;
+  nextReviewDate: string; // YYYY-MM-DD
+  lastReviewedAt?: number;
+}
+
+export interface FlashcardDeck {
+  id: string;
+  title: string;
+  subject?: string;
+  testId?: string;
+  cards: Flashcard[];
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface AppSettings {
   theme: 'dark' | 'light';
+  accentColor?: AccentColor;
   language: 'en' | 'it';
   notifications: boolean;
-  // New Settings
+  // Timer Settings
   focusDuration: number; // minutes
   shortBreakDuration: number; // minutes
   longBreakDuration: number; // minutes
+  // Graduation target credits
+  targetCfu?: number;
 }
 
 export interface PageDrafts {

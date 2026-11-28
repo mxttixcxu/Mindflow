@@ -2,8 +2,9 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import mermaid from 'mermaid';
-import { Maximize2, X, ZoomIn, ZoomOut, Download, RotateCcw, Image as ImageIcon, FileText, Printer, ChevronDown, Loader2, Wrench } from 'lucide-react';
+import { Maximize2, X, ZoomIn, ZoomOut, Download, RotateCcw, Image as ImageIcon, FileText, Printer, ChevronDown, Loader2 } from 'lucide-react';
 import { useStudy } from '../context/StudyContext';
+import { useUI } from '../context/UIContext';
 
 interface MermaidDiagramProps {
   code: string;
@@ -16,6 +17,7 @@ const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className }) => {
   const [hasRenderError, setHasRenderError] = useState(false);
   const [id] = useState(`mermaid-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`);
   const { settings } = useStudy();
+  const { showToast } = useUI();
   
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [zoom, setZoom] = useState(1);
@@ -304,7 +306,7 @@ const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className }) => {
 
       } catch (err) {
           console.error("Export Failed", err);
-          alert("Could not export image. Check console for details.");
+          showToast("Impossibile esportare l'immagine del diagramma.", "error");
       } finally {
           setIsExporting(false);
           setShowExportMenu(false);

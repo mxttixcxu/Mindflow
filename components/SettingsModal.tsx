@@ -1,13 +1,16 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useStudy } from '../context/StudyContext';
 import { useAuth } from '../context/AuthContext';
+import { useUI } from '../context/UIContext';
 import { dbService } from '../services/DatabaseService';
 import { playTimerChime } from '../utils/soundConfig';
-import { X, Moon, Sun, Timer, Minus, Plus, Check, Database, ChevronRight, User as UserIcon, Upload, Bell, Trash2, HardDrive, Zap, Volume2 } from 'lucide-react';
+import { ACCENT_LIST, ACCENT_PALETTES } from '../utils/themeConfig';
+import { X, Moon, Sun, Timer, Minus, Plus, Check, Database, ChevronRight, User as UserIcon, Upload, Bell, Trash2, HardDrive, Zap, Volume2, Palette } from 'lucide-react';
 
 const SettingsModal = () => {
   const { isSettingsOpen, setIsSettingsOpen, settings, updateSettings, t, importDatabase, compressDatabase, getStorageUsage } = useStudy();
-  const { user, updateUserAvatar, updateUserName, updateUserStats } = useAuth(); 
+  const { user, updateUserAvatar, updateUserName, updateUserStats } = useAuth();
+  const { showToast, confirmDialog } = useUI(); 
   const [exportStatus, setExportStatus] = useState<'idle' | 'success'>('idle');
   const [compressStatus, setCompressStatus] = useState<'idle' | 'success'>('idle');
   const [nameSaved, setNameSaved] = useState(false);
@@ -55,24 +58,47 @@ const SettingsModal = () => {
         URL.revokeObjectURL(url);
         
         setExportStatus('success');
+        showToast(t('settings.exportSuccess'), 'success');
         if (!user.badges.some(b => b.id === 'data_hoarder')) {
             updateUserStats(50, ['data_hoarder']);
         }
         setTimeout(() => setExportStatus('idle'), 3000);
     } catch (e) {
         console.error("Export failed", e);
-        alert("Export failed.");
+        showToast(settings.language === 'it' ? 'Esportazione fallita.' : 'Export failed.', 'error');
     }
   };
 
-  const handleCompress = () => {
-      if (confirm(t('settings.compressConfirm'))) {
+  const handleCompress = async () => {
+      const ok = await confirmDialog({
+          title: t('settings.compressDb'),
+          message: t('settings.compressConfirm'),
+          confirmLabel: t('common.confirm'),
+          cancelLabel: t('common.cancel'),
+          variant: 'primary'
+      });
+      if (ok) {
           const success = compressDatabase();
           if (success) {
               setCompressStatus('success');
               setStorageUsed(getStorageUsage());
+              showToast(t('settings.optimized'), 'success');
               setTimeout(() => setCompressStatus('idle'), 2000);
           }
+      }
+  };
+
+  const handleFactoryReset = async () => {
+      const ok = await confirmDialog({
+          title: t('settings.resetData'),
+          message: t('settings.resetConfirm'),
+          confirmLabel: t('settings.resetData'),
+          cancelLabel: t('common.cancel'),
+          variant: 'danger'
+      });
+      if (ok) {
+          localStorage.clear();
+          window.location.reload();
       }
   };
 
@@ -189,6 +215,49 @@ const SettingsModal = () => {
                </div>
           </div>
 
+          {/* Accent Color Selector */}
+          <div className="bg-[var(--bg-input)] p-4 rounded-2xl border border-[var(--border)]">
+              <div className="flex items-center justify-between mb-3">
+                  <span className="text-xs font-bold text-[var(--text-muted)] uppercase tracking-wider flex items-center gap-2">
+                      <Palette size={14} className="text-violet-500" /> {t('settings.accentColor')}
+                  </span>
+                  <span className="text-[11px] font-mono text-violet-400 font-bold">
+                      {t(`settings.accents.${settings.accentColor || 'violet'}`)}
+                  </span>
+              </div>
+              <div className="grid grid-cols-5 gap-2">
+                  {ACCENT_LIST.map((accentKey) => {
+                      const pal = ACCENT_PALETTES[accentKey];
+                      const isSelected = (settings.accentColor || 'violet') === accentKey;
+                      return (
+                          <button
+                              key={accentKey}
+                              onClick={() => updateSettings({ accentColor: accentKey })}
+                              className={`flex flex-col items-center gap-1.5 py-2.5 px-1 rounded-xl border transition-all ${
+                                  isSelected
+                                      ? 'bg-[var(--bg-card)] border-[var(--text-main)]/30 shadow-sm scale-[1.03]'
+                                      : 'bg-[var(--bg-main)] border-[var(--border)] hover:bg-[var(--bg-hover)]'
+                              }`}
+                              title={t(`settings.accents.${accentKey}`)}
+                          >
+                              <span
+                                  className="w-6 h-6 rounded-full flex items-center justify-center transition-transform"
+                                  style={{
+                                      backgroundColor: pal.primary,
+                                      boxShadow: isSelected ? `0 0 14px ${pal.glow}` : 'none'
+                                  }}
+                              >
+                                  {isSelected && <Check size={13} className="text-white stroke-[3px]" />}
+                              </span>
+                              <span className={`text-[10px] font-semibold ${isSelected ? 'text-[var(--text-main)]' : 'text-[var(--text-muted)]'}`}>
+                                  {t(`settings.accents.${accentKey}`)}
+                              </span>
+                          </button>
+                      );
+                  })}
+              </div>
+          </div>
+
           <div className="flex items-center justify-between p-4 bg-[var(--bg-input)] rounded-2xl border border-[var(--border)]">
               <div className="flex items-center gap-3">
                   <Bell size={18} className="text-amber-500" />
@@ -254,7 +323,7 @@ const SettingsModal = () => {
 
            <div className="mt-8 pt-6 border-t border-[var(--border)]">
               <h3 className="text-xs font-bold text-rose-500 uppercase tracking-wider mb-4 px-1">{t('settings.dangerZone')}</h3>
-              <button onClick={() => { if(confirm(t('settings.resetConfirm'))) { localStorage.clear(); window.location.reload(); } }} className="w-full p-4 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-rose-500 hover:bg-rose-500 hover:text-white transition-all flex items-center justify-center gap-2 text-sm font-bold">
+              <button onClick={handleFactoryReset} className="w-full p-4 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-rose-500 hover:bg-rose-500 hover:text-white transition-all flex items-center justify-center gap-2 text-sm font-bold">
                   <Trash2 size={18} /> {t('settings.resetData')}
               </button>
            </div>

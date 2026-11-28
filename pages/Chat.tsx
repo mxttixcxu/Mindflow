@@ -3,9 +3,12 @@ import React, { useState, useRef, useEffect, useCallback, useLayoutEffect } from
 import { getCoachResponseStream, generateChatTitle } from '../services/geminiService';
 import { analyzeYoutubeVideo, extractVideoId } from '../services/youtubeService';
 import { useStudy, useTimer } from '../context/StudyContext';
-import { Send, Bot, User, Hexagon, BookOpen, Paperclip, X, FileText, Image as ImageIcon, Network, AlertCircle, Code, Copy, Check, Youtube, Loader2, MessageSquarePlus, Trash2, Edit2, PanelLeft, Timer, ArrowDown, FileSearch, FileQuestion, Focus } from 'lucide-react';
+import { useUI } from '../context/UIContext';
+import { Send, Bot, User, Hexagon, BookOpen, Paperclip, X, FileText, Image as ImageIcon, Network, AlertCircle, Code, Copy, Check, Youtube, Loader2, MessageSquarePlus, Trash2, Edit2, PanelLeft, Timer, ArrowDown, FileSearch, FileQuestion, Focus, Wand2, Sparkles } from 'lucide-react';
 import { Attachment, ChatMessage } from '../types';
 import RichText from '../components/RichText';
+import CoachActionCard from '../components/CoachActionCard';
+import { extractCoachActions } from '../utils/coachActions';
 
 // Helper function for attachments
 const getAttachmentIcon = (mimeType: string) => {
@@ -16,12 +19,15 @@ const getAttachmentIcon = (mimeType: string) => {
 };
 
 // Memoized Message Component
-const MessageBubble = React.memo(({ msg, copyLabel, copiedLabel }: { msg: ChatMessage; copyLabel: string; copiedLabel: string }) => {
+const MessageBubble = React.memo(({ msg, copyLabel, copiedLabel, preparingLabel }: { msg: ChatMessage; copyLabel: string; copiedLabel: string; preparingLabel: string }) => {
     const [copied, setCopied] = useState(false);
+
+    const parsed = msg.role === 'model' ? extractCoachActions(msg.text) : null;
+    const displayText = parsed ? parsed.cleanText : msg.text;
 
     const handleCopy = () => {
         if (!navigator.clipboard) return;
-        navigator.clipboard.writeText(msg.text).then(() => {
+        navigator.clipboard.writeText(displayText).then(() => {
             setCopied(true);
             setTimeout(() => setCopied(false), 1800);
         }).catch(() => {});
@@ -65,14 +71,27 @@ const MessageBubble = React.memo(({ msg, copyLabel, copiedLabel }: { msg: ChatMe
                         : 'bg-[var(--bg-card)] border border-[var(--border)] rounded-tl-none'
                     }`}>
                         {msg.role === 'model' ? (
-                            <RichText content={msg.text} />
+                            <>
+                                {displayText && <RichText content={displayText} />}
+                                {parsed?.isStreamingActions && (
+                                    <div className="mt-3 px-3 py-2 rounded-xl bg-violet-500/10 border border-violet-500/25 text-violet-400 text-xs flex items-center gap-2 animate-pulse">
+                                        <Sparkles size={14} /> {preparingLabel}
+                                    </div>
+                                )}
+                                {parsed?.actionPlan && (
+                                    <CoachActionCard
+                                        plan={parsed.actionPlan}
+                                        actionId={`${msg.sessionId || 'chat'}_${msg.timestamp}`}
+                                    />
+                                )}
+                            </>
                         ) : (
                             <p className="text-sm whitespace-pre-wrap leading-relaxed">{msg.text}</p>
                         )}
                     </div>
                 </div>
 
-                {msg.role === 'model' && msg.text && (
+                {msg.role === 'model' && displayText && (
                     <button
                         onClick={handleCopy}
                         className="ml-11 mt-0.5 text-[10px] text-[var(--text-muted)] hover:text-[var(--text-main)] opacity-0 group-hover/msg:opacity-100 transition-opacity flex items-center gap-1"
@@ -100,6 +119,7 @@ const Chat = () => {
   } = useStudy();
 
   const { timer, setTimerVisibility } = useTimer();
+  const { showToast } = useUI();
 
   const [input, setInput] = useState(drafts.chatInput);
   const [isLoading, setIsLoading] = useState(false);
@@ -240,7 +260,7 @@ const Chat = () => {
   const handleYoutubeSubmit = async () => {
       const videoId = extractVideoId(youtubeUrl);
       if (!videoId) {
-          alert(settings.language === 'it' ? 'URL YouTube non valido.' : 'Invalid YouTube URL');
+          showToast(settings.language === 'it' ? 'URL YouTube non valido.' : 'Invalid YouTube URL', 'error');
           return;
       }
 
@@ -368,6 +388,7 @@ const Chat = () => {
     let text = "";
     if (mode === 'feynman') text = t('chat.prompts.feynman');
     else if (mode === 'schema') text = t('chat.prompts.schema');
+    else if (mode === 'actionPlan') text = t('chat.prompts.actionPlan');
     else if (mode === 'quiz') text = settings.language === 'it'
         ? "Interrogami su questo argomento. Genera tutte le domande necessarie a coprire l'intero programma/argomento senza limitarti a 20 o altri numeri prefissati: "
         : "Quiz me on this topic. Generate all necessary questions to cover every key concept and detail without restricting to 20 or fixed limits: ";
@@ -520,7 +541,13 @@ const Chat = () => {
             )}
 
             {chatHistory.map((msg, idx) => (
-                <MessageBubble key={idx} msg={msg} copyLabel={t('chat.copy')} copiedLabel={t('chat.copied')} />
+                <MessageBubble
+                    key={idx}
+                    msg={msg}
+                    copyLabel={t('chat.copy')}
+                    copiedLabel={t('chat.copied')}
+                    preparingLabel={t('chat.actions.preparing')}
+                />
             ))}
 
             {isFetchingTranscript && (
@@ -547,6 +574,7 @@ const Chat = () => {
                         }}
                         copyLabel={t('chat.copy')}
                         copiedLabel={t('chat.copied')}
+                        preparingLabel={t('chat.actions.preparing')}
                     />
                 ) : (
                     <div className="flex justify-start animate-pulse">
@@ -580,6 +608,9 @@ const Chat = () => {
             <div className="max-w-4xl mx-auto">
                 {/* Modes */}
                 <div className="flex gap-2 overflow-x-auto no-scrollbar mb-3 px-1">
+                    <button onClick={() => triggerMode('actionPlan')} className="flex items-center gap-2 text-xs bg-violet-500/10 border border-violet-500/30 px-3 py-1.5 rounded-full text-violet-400 hover:bg-violet-500 hover:text-white transition-colors whitespace-nowrap font-semibold">
+                    <Wand2 size={12} /> {t('chat.modes.actionPlan')}
+                    </button>
                     <button onClick={() => triggerMode('feynman')} className="flex items-center gap-2 text-xs bg-[var(--bg-card)] border border-[var(--border)] px-3 py-1.5 rounded-full text-[var(--text-muted)] hover:text-[var(--text-main)] hover:border-violet-500 transition-colors whitespace-nowrap">
                     <BookOpen size={12} className="text-violet-400" /> {t('chat.modes.feynman')}
                     </button>

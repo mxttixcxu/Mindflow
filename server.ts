@@ -579,8 +579,13 @@ Student Answers: ${JSON.stringify(answers)}`;
       (Array.isArray(currentAttachments) && currentAttachments.length > 0) ||
       (Array.isArray(history) && history.some((h: any) => h.attachments && h.attachments.length > 0));
 
-    let systemInstruction = `Role: Senior Academic Tutor. Language: ${responseLang}. Be clear, direct, structured, and fast to read. Use Markdown & Mermaid for diagrams.
+    const calendarRef = buildUpcomingCalendarReference(today);
+
+    let systemInstruction = `Role: Senior Academic Tutor & Operational Study Planner for MindFlow. Language: ${responseLang}. Be clear, direct, structured, and fast to read. Use Markdown & Mermaid for diagrams.
 Context: ${JSON.stringify(compactContext)}
+
+REFERENCE CALENDAR (Use these EXACT YYYY-MM-DD dates when scheduling):
+${calendarRef}
 
 CRITICAL MERMAID RULES:
 1. ALWAYS use valid Mermaid syntax.
@@ -591,7 +596,29 @@ CRITICAL MERMAID RULES:
 CRITICAL TOPIC TESTING & QUIZ RULE:
 When asked to test, quiz, or examine the user on a topic or subject:
 - DO NOT constrain the test to an arbitrary fixed number (like 20 questions).
-- Dynamically formulate all the questions necessary to evaluate every single core concept, definition, theorem, mechanism, and edge case of that topic.`;
+- Dynamically formulate all the questions necessary to evaluate every single core concept, definition, theorem, mechanism, and edge case of that topic.
+
+OPERATIONAL QUICK ACTIONS (mindflow-actions):
+Whenever the user asks you to add tasks, schedule activities, create a study/revision plan, add an exam/test, or create a project (e.g., "aggiungi 3 attività...", "crea un piano di ripasso per l'esame di Storia", "pianifica la settimana"):
+1. First write a clear, helpful response explaining your suggested plan.
+2. At the very end of your response, include ONE fenced JSON block tagged \`mindflow-actions\` so the user can approve and add everything to MindFlow with one click:
+\`\`\`mindflow-actions
+{
+  "summary": "Short title of the action plan",
+  "tasks": [
+    { "title": "Actionable task", "date": "YYYY-MM-DD", "priority": "high" }
+  ],
+  "tests": [
+    { "title": "Exam title", "subject": "Subject", "date": "YYYY-MM-DD", "cfu": 6 }
+  ],
+  "projects": [
+    { "title": "Project title", "deadline": "YYYY-MM-DD", "subtasks": ["Step 1", "Step 2"] }
+  ]
+}
+\`\`\`
+Rules for \`mindflow-actions\`:
+- ONLY include this block when the user explicitly asks to create, schedule, plan, or add tasks/exams/projects (do NOT emit it for normal explanations or Q&A).
+- Omit empty arrays or leave them as []. Use exact YYYY-MM-DD dates from the Reference Calendar above. Priority must be "low", "medium", or "high". Output strictly valid JSON inside the block.`;
 
     if (hasAttachments) {
       systemInstruction += `\n\nTASK: The user has provided document(s). Answer their questions based PRIMARILY on these documents. Cite sections if applicable. If the answer is not in the documents, state that clearly.`;

@@ -1,5 +1,6 @@
 
-import { User, Task, Test, Project, Session, ChatMessage, ChatSession } from '../types';
+import { User, Task, Test, Project, Session, ChatMessage, ChatSession, FlashcardDeck } from '../types';
+import { notifyToast } from '../context/UIContext';
 
 // DB Schema Definitions
 interface DBStructure {
@@ -10,6 +11,7 @@ interface DBStructure {
   sessions: SessionRecord[];
   chat_history: ChatRecord[];
   chat_sessions: ChatSessionRecord[];
+  flashcard_decks: FlashcardDeckRecord[];
 }
 
 // Flat records for SQL-like storage
@@ -54,6 +56,10 @@ interface ChatRecord extends ChatMessage {
   timestamp: number;
 }
 
+interface FlashcardDeckRecord extends FlashcardDeck {
+  user_id: string;
+}
+
 const DB_KEY = 'mindflow_sql_db_v1';
 
 export class DatabaseService {
@@ -71,6 +77,7 @@ export class DatabaseService {
         const parsed = JSON.parse(stored);
         // Ensure new tables exist if loading from old DB version
         if (!parsed.chat_sessions) parsed.chat_sessions = [];
+        if (!parsed.flashcard_decks) parsed.flashcard_decks = [];
         return parsed;
       } catch (e) {
         console.error("Failed to parse DB", e);
@@ -83,7 +90,8 @@ export class DatabaseService {
       projects: [],
       sessions: [],
       chat_history: [],
-      chat_sessions: []
+      chat_sessions: [],
+      flashcard_decks: []
     };
   }
 
@@ -122,7 +130,7 @@ export class DatabaseService {
         
         try {
             localStorage.setItem(DB_KEY, JSON.stringify(storageDB));
-            alert("⚠️ Storage optimized automatically. Old chat history was archived to save space.");
+            notifyToast("Storage ottimizzato automaticamente: la cronologia chat meno recente è stata archiviata.", "warning");
         } catch (retryError) {
              console.error("Critical Storage Failure", retryError);
         }
@@ -249,6 +257,15 @@ export class DatabaseService {
         ).join(',\n') + ';\n\n';
     }
 
+    // 8. FLASHCARD DECKS
+    sql += `CREATE TABLE IF NOT EXISTS flashcard_decks (id TEXT PRIMARY KEY, user_id TEXT, title TEXT, subject TEXT, test_id TEXT, cards TEXT, created_at INTEGER, updated_at INTEGER, FOREIGN KEY(user_id) REFERENCES users(id));\n`;
+    if ((this.db.flashcard_decks || []).length > 0) {
+        sql += `INSERT INTO flashcard_decks (id, user_id, title, subject, test_id, cards, created_at, updated_at) VALUES\n`;
+        sql += this.db.flashcard_decks.map(d =>
+            `('${d.id}', '${d.user_id}', '${this.escape(d.title)}', '${this.escape(d.subject || '')}', '${d.testId || ''}', '${this.escape(JSON.stringify(d.cards || []))}', ${d.createdAt}, ${d.updatedAt})`
+        ).join(',\n') + ';\n\n';
+    }
+
     return sql;
   }
 
@@ -260,7 +277,7 @@ export class DatabaseService {
         
         // Temporary storage for imported data
         const imported: Partial<DBStructure> = {
-            users: [], tasks: [], tests: [], projects: [], sessions: [], chat_history: [], chat_sessions: []
+            users: [], tasks: [], tests: [], projects: [], sessions: [], chat_history: [], chat_sessions: [], flashcard_decks: []
         };
 
         lines.forEach(line => {
@@ -311,18 +328,29 @@ export class DatabaseService {
                     imported.chat_history?.push({
                         id: values[0], user_id: values[1], session_id: values[2], role: values[3] as any, text: values[4], timestamp: parseInt(values[5])
                     });
+                } else if (currentTable === 'flashcard_decks') {
+                    imported.flashcard_decks?.push({
+                        id: values[0],
+                        user_id: values[1],
+                        title: values[2],
+                        subject: values[3] || undefined,
+                        testId: values[4] || undefined,
+                        cards: JSON.parse(values[5] || '[]'),
+                        createdAt: parseInt(values[6]) || Date.now(),
+                        updatedAt: parseInt(values[7]) || Date.now()
+                    });
                 }
             }
         });
 
         this.mergeData(imported);
         this.saveDB();
-        alert("Database Imported Successfully! Reloading...");
-        window.location.reload();
+        notifyToast("Database importato con successo! Ricaricamento in corso...", "success");
+        setTimeout(() => window.location.reload(), 900);
         return true;
     } catch (e) {
         console.error("Import Error", e);
-        alert("Failed to import database. Check file format.");
+        notifyToast("Impossibile importare il database. Controlla il formato del file .sql.", "error");
         return false;
     }
   }
@@ -370,6 +398,10 @@ export class DatabaseService {
       if (imported.sessions) merge(this.db.sessions, imported.sessions);
       if (imported.chat_sessions) merge(this.db.chat_sessions, imported.chat_sessions);
       if (imported.chat_history) merge(this.db.chat_history, imported.chat_history);
+      if (imported.flashcard_decks) {
+          if (!this.db.flashcard_decks) this.db.flashcard_decks = [];
+          merge(this.db.flashcard_decks, imported.flashcard_decks);
+      }
   }
 
   private escape(str: string): string {
@@ -506,6 +538,19 @@ export class DatabaseService {
   public setSessions(userId: string, sessions: Session[]) {
       this.db.sessions = this.db.sessions.filter(s => s.user_id !== userId);
       sessions.forEach(s => this.db.sessions.push({ ...s, user_id: userId }));
+      this.saveDB();
+  }
+
+  public getFlashcardDecks(userId: string): FlashcardDeck[] {
+      return (this.db.flashcard_decks || [])
+          .filter(d => d.user_id === userId)
+          .sort((a, b) => b.updatedAt - a.updatedAt)
+          .map(({ user_id, ...deck }) => deck);
+  }
+  public setFlashcardDecks(userId: string, decks: FlashcardDeck[]) {
+      if (!this.db.flashcard_decks) this.db.flashcard_decks = [];
+      this.db.flashcard_decks = this.db.flashcard_decks.filter(d => d.user_id !== userId);
+      decks.forEach(d => this.db.flashcard_decks.push({ ...d, user_id: userId }));
       this.saveDB();
   }
 }

@@ -1,6 +1,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { useStudy, generateId, getLocalDate } from '../context/StudyContext';
+import { useUI } from '../context/UIContext';
 import { parseLocalDate } from '../utils/dateUtils';
 import { Calendar, Layers, Activity, Clock, MoreVertical, FolderKanban, Trash2, Edit2, GraduationCap, X, Check, Plus, History, Network, CheckCircle2, Circle, Play, Zap, AlertTriangle, Target, Hash, Award, Sparkles, FileText } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
@@ -10,6 +11,7 @@ import { useNavigate } from 'react-router-dom';
 
 const TestsProjects = () => {
   const { tests, projects, tasks, sessions, t, updateTest, deleteTest, updateProject, deleteProject, addTask, deleteTask, toggleTaskComplete, addTest, addProject, updateTaskPriority } = useStudy();
+  const { showToast } = useUI();
   const navigate = useNavigate();
   
   // Local state for menus and editing
@@ -131,8 +133,9 @@ const TestsProjects = () => {
               updateTest(gradingTestId, { grade, cumLaude });
               setGradingTestId(null);
               setGradeInput('');
+              showToast(`${t('projects.grade')}: ${cumLaude ? '30L' : grade}`, 'success');
           } else {
-              alert(`Invalid Grade. Please enter a number between 0 and ${maxScore}, or '30L'.`);
+              showToast(`Inserisci un voto valido tra 0 e ${maxScore}, oppure '30L'.`, 'error');
           }
       }
   };

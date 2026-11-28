@@ -1,10 +1,12 @@
 import React from 'react';
 import { useTimer, useStudy } from '../context/StudyContext';
+import { getAccentPalette } from '../utils/themeConfig';
 import { Play, Pause, RotateCcw, X, Zap, Coffee, Brain } from 'lucide-react';
 
 const GlobalTimer = () => {
   const { timer, toggleTimer, resetTimer, addMinutesToTimer, setTimerVisibility, setTimerMode } = useTimer();
   const { t, settings } = useStudy();
+  const accentPal = getAccentPalette(settings.accentColor);
 
   if (!timer.isVisible) return null;
 
@@ -104,7 +106,7 @@ const GlobalTimer = () => {
             <button 
                 onClick={toggleTimer}
                 className={`w-12 h-12 flex items-center justify-center rounded-xl transition-all shadow-md active:scale-95 ${timer.isActive ? 'bg-[var(--bg-input)] text-[var(--text-main)] border border-[var(--border)]' : 'text-white shadow-lg'}`}
-                style={{ backgroundColor: !timer.isActive ? (timer.mode === 'focus' ? '#8b5cf6' : timer.mode === 'shortBreak' ? '#10b981' : '#3b82f6') : '' }}
+                style={{ backgroundColor: !timer.isActive ? (timer.mode === 'focus' ? accentPal.primary : timer.mode === 'shortBreak' ? '#10b981' : '#3b82f6') : '' }}
             >
                 {timer.isActive ? <Pause size={20} fill="currentColor" /> : <Play size={20} fill="currentColor" />}
             </button>

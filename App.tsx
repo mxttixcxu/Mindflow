@@ -16,6 +16,8 @@ import WelcomeToast from './components/WelcomeToast';
 import FocusSessionOverlay from './components/FocusSessionOverlay';
 import { StudyProvider, useStudy } from './context/StudyContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { UIProvider } from './context/UIContext';
+import UIOverlay from './components/UIOverlay';
 import CalendarPage from './pages/CalendarPage';
 import LoadingScreen from './components/LoadingScreen';
 
@@ -68,36 +70,39 @@ const AuthWrapper = ({ children }: { children?: React.ReactNode }) => {
 
 const App = () => {
   return (
-    <AuthProvider>
-      <StudyProvider>
-        <Router>
-          <Routes>
-            <Route path="/login" element={<AuthRoute><Login /></AuthRoute>} />
-            
-            {/* Main Application Routes wrapped in Persistent Layout */}
-            <Route element={<Layout />}>
-                <Route path="/" element={<Brainstorm />} />
-                <Route path="/tasks" element={<Tasks />} />
-                <Route path="/overview" element={<TestsProjects />} />
-                <Route path="/calendar" element={<CalendarPage />} />
-                <Route path="/chat" element={<Chat />} />
-                <Route path="/cards" element={<CardStudy />} />
-                <Route path="/stats" element={<Stats />} />
-            </Route>
-            
-            {/* Active Session is Standalone but needs Auth */}
-            <Route path="/session" element={
-                <AuthWrapper>
-                    <ActiveSession />
-                </AuthWrapper>
-            } />
-            
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
-          <GlobalSoundScapes />
-        </Router>
-      </StudyProvider>
-    </AuthProvider>
+    <UIProvider>
+      <AuthProvider>
+        <StudyProvider>
+          <Router>
+            <Routes>
+              <Route path="/login" element={<AuthRoute><Login /></AuthRoute>} />
+              
+              {/* Main Application Routes wrapped in Persistent Layout */}
+              <Route element={<Layout />}>
+                  <Route path="/" element={<Brainstorm />} />
+                  <Route path="/tasks" element={<Tasks />} />
+                  <Route path="/overview" element={<TestsProjects />} />
+                  <Route path="/calendar" element={<CalendarPage />} />
+                  <Route path="/chat" element={<Chat />} />
+                  <Route path="/cards" element={<CardStudy />} />
+                  <Route path="/stats" element={<Stats />} />
+              </Route>
+              
+              {/* Active Session is Standalone but needs Auth */}
+              <Route path="/session" element={
+                  <AuthWrapper>
+                      <ActiveSession />
+                  </AuthWrapper>
+              } />
+              
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+            <GlobalSoundScapes />
+            <UIOverlay />
+          </Router>
+        </StudyProvider>
+      </AuthProvider>
+    </UIProvider>
   );
 };
 

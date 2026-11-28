@@ -2,6 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import { parseBrainstormInput } from '../services/geminiService';
 import { useStudy, generateId } from '../context/StudyContext';
+import { useUI } from '../context/UIContext';
 import { ArrowRight, Loader2, Sparkles, CheckCircle, Brain, Calendar, X } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
 import { Task, Test, Project } from '../types';
@@ -9,6 +10,7 @@ import { normalizeDate } from '../utils/dateUtils';
 
 const Brainstorm = () => {
   const { addTasks, addTests, addProjects, t, markBrainstormUsed, drafts, updateDraft } = useStudy();
+  const { showToast } = useUI();
   const [input, setInput] = useState(drafts.brainstormInput || '');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [result, setResult] = useState<any>(null);
@@ -27,7 +29,7 @@ const Brainstorm = () => {
       markBrainstormUsed(); 
     } catch (error: any) {
       console.error(error);
-      alert(error.message || "Failed to analyze.");
+      showToast(error.message || "Failed to analyze.", 'error');
     } finally {
       setIsAnalyzing(false);
     }
@@ -98,7 +100,7 @@ const Brainstorm = () => {
     setResult(null);
     setInput('');
     updateDraft('brainstormInput', '');
-    alert(t('brainstorm.planAdded'));
+    showToast(t('brainstorm.planAdded'), 'success');
   };
 
   const removePreviewItem = (section: 'tasks' | 'tests' | 'projects', index: number) => {

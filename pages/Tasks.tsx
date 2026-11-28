@@ -1,6 +1,7 @@
 
 import React, { useState, useMemo, useEffect } from 'react';
 import { useStudy, generateId, getLocalDate } from '../context/StudyContext';
+import { useUI } from '../context/UIContext';
 import { addDaysToLocalDate, parseLocalDate, normalizeDate } from '../utils/dateUtils';
 import { useNavigate } from 'react-router-dom';
 import { CheckCircle, Circle, Clock, PlayCircle, Plus, Flag, MoreHorizontal, Edit2, Trash2, X, Check, Filter, CalendarClock, ArrowRight, RefreshCw, CalendarDays, GripVertical, Calendar, Search } from 'lucide-react';
@@ -9,6 +10,7 @@ import { Task } from '../types';
 
 const Tasks = () => {
   const { tasks, sessions, toggleTaskComplete, addTask, deleteTask, clearCompletedTasks, updateTaskTitle, updateTaskPriority, updateTaskDate, batchUpdateTasks, t, reorderTasks, settings } = useStudy();
+  const { confirmDialog, showToast } = useUI();
   const navigate = useNavigate();
 
   // Reactive Local Date so leaving tab open past midnight rolls over accurately
@@ -505,8 +507,18 @@ const Tasks = () => {
               </div>
               {completedTasksTotal > 0 && (
                 <button
-                  onClick={() => {
-                    if (confirm(t('tasks.clearCompletedConfirm'))) clearCompletedTasks();
+                  onClick={async () => {
+                    const ok = await confirmDialog({
+                      title: t('tasks.clearCompleted'),
+                      message: t('tasks.clearCompletedConfirm'),
+                      confirmLabel: t('common.delete'),
+                      cancelLabel: t('common.cancel'),
+                      variant: 'danger'
+                    });
+                    if (ok) {
+                      clearCompletedTasks();
+                      showToast(settings.language === 'it' ? 'Attività completate rimosse.' : 'Completed tasks cleared.', 'success');
+                    }
                   }}
                   className="text-xs px-2.5 py-1.5 rounded-lg border border-rose-500/20 bg-rose-500/10 text-rose-400 hover:bg-rose-500 hover:text-white transition-colors whitespace-nowrap flex items-center gap-1"
                   title={t('tasks.clearCompleted')}

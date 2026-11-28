@@ -2,7 +2,9 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useStudy, generateId, getLocalDate } from '../context/StudyContext';
 import { useAuth } from '../context/AuthContext';
+import { useUI } from '../context/UIContext';
 import { playTimerChime, SOUND_COLORS } from '../utils/soundConfig';
+import { getAccentPalette } from '../utils/themeConfig';
 import { Play, Pause, Square, BrainCircuit, Star, Timer, BookOpen, Repeat, Zap, SkipForward, TrendingUp, Loader2, X, Maximize, Minimize, ParkingSquare, Ghost, PencilLine, FileQuestion, Plus, Minus, Coffee, Volume2, VolumeX } from 'lucide-react';
 import { Session } from '../types';
 
@@ -13,6 +15,8 @@ const ActiveSession = () => {
   
   const { updateSession, addSession, settings, sessions, isSoundPlaying, currentSound, isSoundMenuOpen, setIsSoundMenuOpen, t } = useStudy();
   const { updateUserStats } = useAuth();
+  const { showToast, confirmDialog } = useUI();
+  const accentPal = getAccentPalette(settings.accentColor);
   
   const isLight = settings.theme === 'light';
 
@@ -291,9 +295,16 @@ const ActiveSession = () => {
       setStep('post');
   };
 
-  const handleExit = () => {
+  const handleExit = async () => {
       if (isActive) {
-          if (confirm(t('activeSession.leaveZen'))) {
+          const ok = await confirmDialog({
+              title: t('activeSession.deepFocus'),
+              message: t('activeSession.leaveZen'),
+              confirmLabel: t('common.confirm'),
+              cancelLabel: t('common.cancel'),
+              variant: 'danger'
+          });
+          if (ok) {
               setIsActive(false);
               setEndTime(null);
               if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
@@ -333,7 +344,7 @@ const ActiveSession = () => {
          testId: sessionData.testId,
          completed: false
        });
-       alert(t('activeSession.lowCertainty'));
+       showToast(t('activeSession.lowCertainty'), 'info');
     }
     
     if (duration >= 60) badgesToAdd.push('marathon_runner');
@@ -388,9 +399,9 @@ const ActiveSession = () => {
   const progressPercent = Math.max(0, Math.min(1, timeLeft / safeTotalDuration));
   
   const isFocus = pomodoroConfig.mode === 'focus';
-  const themeColor = isFocus ? (isLight ? '#8b5cf6' : '#a78bfa') : (isLight ? '#10b981' : '#34d399'); 
-  const glowColor = isFocus ? 'rgba(139, 92, 246, 0.5)' : 'rgba(16, 185, 129, 0.5)';
-  const solidColor = isFocus ? '#8b5cf6' : '#10b981';
+  const themeColor = isFocus ? (isLight ? accentPal.primary : accentPal.light) : (isLight ? '#10b981' : '#34d399'); 
+  const glowColor = isFocus ? accentPal.glow : 'rgba(16, 185, 129, 0.5)';
+  const solidColor = isFocus ? accentPal.primary : '#10b981';
   const timerTextColor = isFocus ? (isZenMode ? (isLight ? 'text-violet-900' : 'text-white') : (isLight ? 'text-violet-900' : 'text-white')) : (isZenMode ? (isLight ? 'text-emerald-900' : 'text-white') : (isLight ? 'text-emerald-900' : 'text-emerald-50'));
 
   const getOutcomeLabel = () => {
@@ -591,12 +602,12 @@ const ActiveSession = () => {
 
   // Neon Effect Calculation
   const neonShadow = isFocus 
-    ? `drop-shadow(0 0 8px rgba(139, 92, 246, 0.6)) drop-shadow(0 0 15px rgba(139, 92, 246, 0.4))` 
+    ? `drop-shadow(0 0 8px ${accentPal.glow}) drop-shadow(0 0 15px ${accentPal.glow})` 
     : `drop-shadow(0 0 8px rgba(16, 185, 129, 0.6)) drop-shadow(0 0 15px rgba(16, 185, 129, 0.4))`;
 
   return (
     <div className={containerClass}>
-      {!isZenMode && <div className={`absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[800px] h-[800px] rounded-full blur-[150px] pointer-events-none transition-colors duration-1000 ${isLight ? 'opacity-30 mix-blend-multiply' : 'opacity-10 mix-blend-screen'}`} style={{ backgroundColor: isFocus ? '#8b5cf6' : '#10b981' }}></div>}
+      {!isZenMode && <div className={`absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[800px] h-[800px] rounded-full blur-[150px] pointer-events-none transition-colors duration-1000 ${isLight ? 'opacity-30 mix-blend-multiply' : 'opacity-10 mix-blend-screen'}`} style={{ backgroundColor: isFocus ? accentPal.primary : '#10b981' }}></div>}
 
       <div className="mb-8 text-center relative z-10 animate-slide-up">
         <h2 className={`text-3xl md:text-4xl font-bold mb-3 tracking-tight font-sans ${isZenMode ? 'text-inherit' : 'bg-clip-text text-transparent bg-gradient-to-br from-[var(--text-main)] to-[var(--text-muted)]'}`}>{sessionData.title}</h2>
@@ -634,7 +645,7 @@ const ActiveSession = () => {
             </g>
 
             <defs>
-                <linearGradient id="gradient-violet" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stopColor="#7c3aed" /><stop offset="100%" stopColor="#c084fc" /></linearGradient>
+                <linearGradient id="gradient-violet" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stopColor={accentPal.dark} /><stop offset="100%" stopColor={accentPal.light} /></linearGradient>
                 <linearGradient id="gradient-emerald" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stopColor="#059669" /><stop offset="100%" stopColor="#34d399" /></linearGradient>
             </defs>
         </svg>

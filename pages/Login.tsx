@@ -2,11 +2,13 @@
 import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useStudy } from '../context/StudyContext';
+import { useUI } from '../context/UIContext';
 import { ArrowRight, Lock, Mail, User as UserIcon, Hexagon, Loader2, AlertCircle, Trash2, Database } from 'lucide-react';
 
 const Login = () => {
   const { authenticate } = useAuth();
-  const { t } = useStudy(); // Use global translation helper
+  const { t } = useStudy();
+  const { showToast, confirmDialog } = useUI();
   const [isLogin, setIsLogin] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -33,58 +35,72 @@ const Login = () => {
     }
   };
 
-  const handleSmartReset = () => {
-      if (confirm("⚠️ FIX STORAGE (KEEP ACCOUNT)\n\nThis will clear Chat History, cached files AND User Avatars to free up space, but PRESERVE your Account, XP, Stats, Tasks and Projects.\n\nUse this if you are getting 'Storage Full' errors.\n\nProceed?")) {
-          try {
-              const DB_KEY = 'mindflow_sql_db_v1';
-              const rawData = localStorage.getItem(DB_KEY);
-              const activeSession = localStorage.getItem('mindflow_active_session_id_sql');
-              
-              if (rawData) {
-                  const db = JSON.parse(rawData);
-                  
-                  // Clean User Avatars too as they are heavy base64
-                  const cleanUsers = db.users?.map((u: any) => ({...u, avatar: '🎓'})) || [];
+  const handleSmartReset = async () => {
+      const ok = await confirmDialog({
+          title: "Ottimizza Storage (Mantieni Account)",
+          message: "Pulisce cronologia chat, allegati in cache e avatar pesanti per liberare spazio, mantenendo intatti Account, XP, Statistiche, Attività, Flashcard e Progetti. Procedere?",
+          confirmLabel: "Ottimizza",
+          cancelLabel: t('common.cancel'),
+          variant: 'primary'
+      });
+      if (!ok) return;
 
-                  // Construct cleaned DB - Keep crucial data, remove heavy chat logs & avatars
-                  const cleanDB = {
-                      users: cleanUsers,
-                      tasks: db.tasks || [],
-                      tests: db.tests || [],
-                      projects: db.projects || [],
-                      sessions: db.sessions || [], // Keep stats history
-                      chat_history: [], // Wipe heavy data (base64 images usually here)
-                      chat_sessions: [] // Reset chats
-                  };
-                  
-                  // Atomic Write attempt
-                  localStorage.clear();
-                  localStorage.setItem(DB_KEY, JSON.stringify(cleanDB));
-                  
-                  // Restore login session if it existed
-                  if (activeSession) {
-                      localStorage.setItem('mindflow_active_session_id_sql', activeSession);
-                  }
-                  
-                  alert("✅ Success! Storage optimized.\nYour Account and Stats are safe.\nChat history has been cleared.");
-                  window.location.reload();
-              } else {
-                  // Nothing to save, just clear
-                  localStorage.clear();
-                  window.location.reload();
+      try {
+          const DB_KEY = 'mindflow_sql_db_v1';
+          const rawData = localStorage.getItem(DB_KEY);
+          const activeSession = localStorage.getItem('mindflow_active_session_id_sql');
+          
+          if (rawData) {
+              const db = JSON.parse(rawData);
+              const cleanUsers = db.users?.map((u: any) => ({...u, avatar: '🎓'})) || [];
+              const cleanDB = {
+                  users: cleanUsers,
+                  tasks: db.tasks || [],
+                  tests: db.tests || [],
+                  projects: db.projects || [],
+                  sessions: db.sessions || [],
+                  flashcard_decks: db.flashcard_decks || [],
+                  chat_history: [],
+                  chat_sessions: []
+              };
+              
+              localStorage.clear();
+              localStorage.setItem(DB_KEY, JSON.stringify(cleanDB));
+              if (activeSession) {
+                  localStorage.setItem('mindflow_active_session_id_sql', activeSession);
               }
-          } catch (e) {
-              console.error(e);
-              if (confirm("Smart fix failed (Data corrupted). Perform FULL factory reset? (All data will be lost)")) {
-                  localStorage.clear();
-                  window.location.reload();
-              }
+              
+              showToast("Storage ottimizzato! Account e dati al sicuro. Ricaricamento...", "success");
+              setTimeout(() => window.location.reload(), 900);
+          } else {
+              localStorage.clear();
+              window.location.reload();
+          }
+      } catch (e) {
+          console.error(e);
+          const fullReset = await confirmDialog({
+              title: "Dati danneggiati",
+              message: "Riparazione intelligente fallita. Eseguire un ripristino completo di fabbrica? (Tutti i dati verranno eliminati)",
+              confirmLabel: "Ripristina tutto",
+              cancelLabel: t('common.cancel'),
+              variant: 'danger'
+          });
+          if (fullReset) {
+              localStorage.clear();
+              window.location.reload();
           }
       }
   };
 
-  const handleFactoryReset = () => {
-      if (confirm("🚨 FACTORY RESET 🚨\n\nThis will permanently delete ALL data: accounts, tasks, chats, everything.\nUse this if the app is completely broken.\n\nAre you sure?")) {
+  const handleFactoryReset = async () => {
+      const ok = await confirmDialog({
+          title: t('settings.resetData'),
+          message: t('settings.resetConfirm'),
+          confirmLabel: t('settings.resetData'),
+          cancelLabel: t('common.cancel'),
+          variant: 'danger'
+      });
+      if (ok) {
           localStorage.clear();
           window.location.reload();
       }
