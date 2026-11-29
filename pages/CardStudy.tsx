@@ -11,10 +11,11 @@ import {
   parseCSVToCards,
   SM2Rating
 } from '../utils/sm2';
+import { isTTSSupported, speakText, stopSpeaking } from '../utils/speechUtils';
 import {
   Layers, Upload, RefreshCw, Brain, Rotate3D, Sparkles, CheckCircle, GraduationCap, X,
   FileQuestion, FileText, PenLine, BookOpen, Target, AlertCircle, ArrowRight, Check,
-  Plus, Trash2, Edit2, Download, FolderOpen, Search, Clock, ArrowLeft, Play, Save
+  Plus, Trash2, Edit2, Download, FolderOpen, Search, Clock, ArrowLeft, Play, Save, Volume2, VolumeX, Headphones
 } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
 import { QuizQuestion, QuizEvaluation, Flashcard, FlashcardDeck } from '../types';
@@ -50,6 +51,14 @@ const CardStudy = () => {
   const [sessionCompleted, setSessionCompleted] = useState(false);
   const [sessionReviewedCount, setSessionReviewedCount] = useState(0);
   const [isDemo, setIsDemo] = useState(false);
+
+  // Audio Flashcards (TTS) & Mobile Touch Swipe State
+  const [autoSpeak, setAutoSpeak] = useState(false);
+  const [speechRate, setSpeechRate] = useState<number>(1);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const [swipeDeltaX, setSwipeDeltaX] = useState(0);
+  const swipeConsumedRef = useRef(false);
 
   // Deck Creation / Editing State
   const [showNewDeckForm, setShowNewDeckForm] = useState(false);
@@ -356,7 +365,10 @@ const CardStudy = () => {
   // --- SM-2 CARD RATING ---
   const handleRateCard = useCallback((rating: SM2Rating) => {
     if (!currentCardId) return;
+    stopSpeaking();
+    setIsSpeaking(false);
     setIsFlipped(false);
+    setSwipeDeltaX(0);
 
     if (activeDeckId) {
       reviewCardInDeck(activeDeckId, currentCardId, rating);
@@ -376,6 +388,92 @@ const CardStudy = () => {
       });
     }, 150);
   }, [currentCardId, activeDeckId, reviewCardInDeck]);
+
+  // --- AUDIO FLASHCARDS (TTS) ---
+  const handleSpeakCurrentSide = useCallback(() => {
+    if (!currentCard) return;
+    if (isSpeaking) {
+      stopSpeaking();
+      setIsSpeaking(false);
+      return;
+    }
+    if (!isTTSSupported()) {
+      showToast(t('cardStudy.ttsNotSupported'), 'warning');
+      return;
+    }
+    const textToSpeak = isFlipped ? currentCard.back : currentCard.front;
+    speakText(
+      textToSpeak,
+      settings.language,
+      speechRate,
+      () => setIsSpeaking(true),
+      () => setIsSpeaking(false)
+    );
+  }, [currentCard, isFlipped, isSpeaking, settings.language, speechRate, showToast, t]);
+
+  // Auto-read side when Audio Mode is enabled
+  useEffect(() => {
+    if (mode !== 'flashcards' || sessionCompleted || !autoSpeak || !currentCard) return;
+    const textToSpeak = isFlipped ? currentCard.back : currentCard.front;
+    const timer = setTimeout(() => {
+      speakText(
+        textToSpeak,
+        settings.language,
+        speechRate,
+        () => setIsSpeaking(true),
+        () => setIsSpeaking(false)
+      );
+    }, 220);
+    return () => {
+      clearTimeout(timer);
+      stopSpeaking();
+      setIsSpeaking(false);
+    };
+  }, [mode, sessionCompleted, autoSpeak, currentCard?.id, isFlipped, settings.language, speechRate]);
+
+  // Stop speech on unmount or leaving flashcards mode
+  useEffect(() => {
+    if (mode !== 'flashcards') {
+      stopSpeaking();
+      setIsSpeaking(false);
+    }
+    return () => {
+      stopSpeaking();
+    };
+  }, [mode]);
+
+  // --- MOBILE SWIPE GESTURES ON FLASHCARD ---
+  const handleCardTouchStart = (e: React.TouchEvent) => {
+    const touch = e.touches[0];
+    if (!touch) return;
+    touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+    swipeConsumedRef.current = false;
+  };
+
+  const handleCardTouchMove = (e: React.TouchEvent) => {
+    if (!touchStartRef.current) return;
+    const touch = e.touches[0];
+    if (!touch) return;
+    const dx = touch.clientX - touchStartRef.current.x;
+    const dy = touch.clientY - touchStartRef.current.y;
+    // Engage horizontal swipe only if predominantly horizontal
+    if (Math.abs(dx) > 16 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      setSwipeDeltaX(Math.max(-160, Math.min(160, dx)));
+    }
+  };
+
+  const handleCardTouchEnd = () => {
+    if (!touchStartRef.current) return;
+    const dx = swipeDeltaX;
+    touchStartRef.current = null;
+    if (Math.abs(dx) >= 90) {
+      swipeConsumedRef.current = true;
+      handleRateCard(dx > 0 ? 'good' : 'again');
+    } else {
+      if (Math.abs(dx) > 16) swipeConsumedRef.current = true;
+      setSwipeDeltaX(0);
+    }
+  };
 
   // Mark session complete cleanly via effect
   useEffect(() => {
@@ -1189,15 +1287,51 @@ const CardStudy = () => {
     const intervals = currentCard ? previewSM2Intervals(currentCard, settings.language) : null;
 
     return (
-      <div className="p-8 max-w-5xl mx-auto min-h-screen flex flex-col">
+      <div className="p-4 sm:p-8 max-w-5xl mx-auto min-h-screen flex flex-col">
         <PageHeader title={activeDeck ? activeDeck.title : t('cardStudy.title')} icon={Layers} subtitle={activeDeck?.subject} />
-        <div className="flex-1 flex flex-col items-center justify-center py-6 w-full animate-scale-in relative">
-          <div className="w-full max-w-2xl px-2 mb-4 flex justify-between items-center text-xs font-mono text-[var(--text-muted)]">
+        <div className="flex-1 flex flex-col items-center justify-center py-4 sm:py-6 w-full animate-scale-in relative">
+          {/* Top info & Audio Flashcards controls */}
+          <div className="w-full max-w-2xl px-1 mb-4 flex flex-wrap justify-between items-center gap-2 text-xs font-mono text-[var(--text-muted)]">
             <span className="flex items-center gap-1.5 text-violet-400 font-bold">
               <Sparkles size={13} />
-              SM-2 · {studyCardsPool.length} {t('cardStudy.cardsCount')}
+              SM-2 · {cardQueue.length}/{studyCardsPool.length} {t('cardStudy.cardsLeft')}
             </span>
-            <span>{cardQueue.length} {t('cardStudy.cardsLeft')}</span>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={handleSpeakCurrentSide}
+                className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 transition-colors ${
+                  isSpeaking
+                    ? 'bg-violet-500/20 text-violet-300 border-violet-500/40'
+                    : 'bg-[var(--bg-card)] text-[var(--text-main)] border-[var(--border)] hover:border-violet-500/40'
+                }`}
+                title={isSpeaking ? t('cardStudy.stopAudio') : t('cardStudy.listen')}
+              >
+                {isSpeaking ? <VolumeX size={13} /> : <Volume2 size={13} />}
+                <span>{isSpeaking ? t('cardStudy.stopAudio') : t('cardStudy.listen')}</span>
+              </button>
+
+              <button
+                onClick={() => setAutoSpeak(!autoSpeak)}
+                className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 transition-colors ${
+                  autoSpeak
+                    ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35'
+                    : 'bg-[var(--bg-card)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text-main)]'
+                }`}
+                title={t('cardStudy.audioMode')}
+              >
+                <Headphones size={13} />
+                <span className="hidden sm:inline">{t('cardStudy.audioMode')}</span>
+              </button>
+
+              <button
+                onClick={() => setSpeechRate(r => (r === 1 ? 1.2 : r === 1.2 ? 0.85 : 1))}
+                className="px-2 py-1 rounded-lg border border-[var(--border)] bg-[var(--bg-card)] text-[10px] font-mono text-[var(--text-muted)] hover:text-[var(--text-main)]"
+                title="Speed"
+              >
+                {speechRate}x
+              </button>
+            </div>
           </div>
 
           {isDemo && (
@@ -1207,10 +1341,34 @@ const CardStudy = () => {
           )}
 
           <div
-            className="relative w-full max-w-2xl aspect-[3/2] group cursor-pointer mb-8"
-            style={{ perspective: '1200px' }}
-            onClick={() => setIsFlipped(!isFlipped)}
+            className="relative w-full max-w-2xl aspect-[4/3] sm:aspect-[3/2] group cursor-pointer mb-6 sm:mb-8 touch-pan-y select-none"
+            style={{
+              perspective: '1200px',
+              transform: swipeDeltaX !== 0 ? `translateX(${swipeDeltaX}px) rotate(${swipeDeltaX * 0.04}deg)` : undefined,
+              transition: swipeDeltaX === 0 ? 'transform 0.25s ease-out' : 'none',
+            }}
+            onTouchStart={handleCardTouchStart}
+            onTouchMove={handleCardTouchMove}
+            onTouchEnd={handleCardTouchEnd}
+            onClick={() => {
+              if (swipeConsumedRef.current) {
+                swipeConsumedRef.current = false;
+                return;
+              }
+              setIsFlipped(!isFlipped);
+            }}
           >
+            {/* Swipe directional visual feedback pill */}
+            {swipeDeltaX > 40 && (
+              <div className="absolute -top-3 right-4 z-30 px-3 py-1 rounded-full bg-emerald-500 text-white text-xs font-bold shadow-lg animate-fade-in">
+                {t('cardStudy.good')} →
+              </div>
+            )}
+            {swipeDeltaX < -40 && (
+              <div className="absolute -top-3 left-4 z-30 px-3 py-1 rounded-full bg-rose-500 text-white text-xs font-bold shadow-lg animate-fade-in">
+                ← {t('cardStudy.again')}
+              </div>
+            )}
             <div
               className="w-full h-full relative transition-transform duration-500 ease-in-out shadow-2xl rounded-3xl"
               style={{ transformStyle: 'preserve-3d', transform: isFlipped ? 'rotateY(180deg)' : 'rotateY(0deg)' }}
@@ -1276,8 +1434,9 @@ const CardStudy = () => {
             ))}
           </div>
 
-          <p className="mt-4 text-[10px] font-mono text-[var(--text-muted)] opacity-60">
-            {t('cardStudy.sm2KeyboardHint')}
+          <p className="mt-4 text-[10px] font-mono text-[var(--text-muted)] opacity-60 text-center">
+            <span className="hidden sm:inline">{t('cardStudy.sm2KeyboardHint')}</span>
+            <span className="sm:hidden">{t('cardStudy.swipeHint')}</span>
           </p>
 
           <div className="flex items-center gap-3 mt-4">
@@ -1393,7 +1552,7 @@ const CardStudy = () => {
           ))}
         </div>
 
-        <div className={`fixed bottom-0 right-0 p-4 bg-[var(--bg-card)]/95 backdrop-blur-md border-t border-[var(--border)] z-20 flex justify-center shadow-2xl transition-all duration-300 ${isFocusSessionActive ? 'left-0' : 'left-20 md:left-64'}`}>
+        <div className={`fixed bottom-16 md:bottom-0 right-0 p-4 bg-[var(--bg-card)]/95 backdrop-blur-md border-t border-[var(--border)] z-20 flex justify-center shadow-2xl transition-all duration-300 ${isFocusSessionActive ? 'left-0' : 'left-0 md:left-64'}`}>
           <button
             onClick={submitQuiz}
             className="bg-emerald-600 hover:bg-emerald-700 text-white px-8 py-3 rounded-xl font-bold flex items-center gap-2 shadow-lg shadow-emerald-500/20 transition-all transform hover:scale-105"

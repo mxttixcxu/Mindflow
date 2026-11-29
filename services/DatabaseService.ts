@@ -1,6 +1,7 @@
 
-import { User, Task, Test, Project, Session, ChatMessage, ChatSession, FlashcardDeck } from '../types';
+import { User, Task, Test, Project, Session, ChatMessage, ChatSession, FlashcardDeck, AppSettings } from '../types';
 import { notifyToast } from '../context/UIContext';
+import { UserSyncBundle, sha256Hex } from './SyncService';
 
 // DB Schema Definitions
 interface DBStructure {
@@ -64,10 +65,24 @@ const DB_KEY = 'mindflow_sql_db_v1';
 
 export class DatabaseService {
   private db: DBStructure;
+  private changeListeners = new Set<() => void>();
+  private suppressNotify = false;
 
   constructor() {
     this.db = this.loadDB();
     this.migrateChatData();
+  }
+
+  public onChange(listener: () => void): () => void {
+    this.changeListeners.add(listener);
+    return () => this.changeListeners.delete(listener);
+  }
+
+  private emitChange() {
+    if (this.suppressNotify) return;
+    this.changeListeners.forEach(fn => {
+      try { fn(); } catch {}
+    });
   }
 
   private loadDB(): DBStructure {
@@ -121,6 +136,7 @@ export class DatabaseService {
 
     try {
       localStorage.setItem(DB_KEY, JSON.stringify(storageDB));
+      this.emitChange();
     } catch (e: any) {
       if (e.name === 'QuotaExceededError' || e.message?.includes('exceeded')) {
         console.warn("Storage Full. Triggering Emergency Cleanup.");
@@ -552,6 +568,110 @@ export class DatabaseService {
       this.db.flashcard_decks = this.db.flashcard_decks.filter(d => d.user_id !== userId);
       decks.forEach(d => this.db.flashcard_decks.push({ ...d, user_id: userId }));
       this.saveDB();
+  }
+
+  // --- MULTI-DEVICE & CLOUD SYNC EXPORT/IMPORT ---
+  public exportUserBundle(userId: string, settings?: Partial<AppSettings>): UserSyncBundle | null {
+      const userRec = this.getUserById(userId);
+      if (!userRec) return null;
+      const email = userRec.email.trim().toLowerCase();
+      const passwordHash = sha256Hex(`${email}:${userRec.password}`);
+
+      const userChatHistory = this.db.chat_history
+          .filter(c => c.user_id === userId)
+          .slice(-200)
+          .map(c => ({
+              id: c.id,
+              role: c.role,
+              text: c.text,
+              timestamp: c.timestamp,
+              sessionId: c.session_id,
+              session_id: c.session_id,
+              attachments: c.attachments?.map(att => ({
+                  mimeType: att.mimeType,
+                  fileName: att.fileName,
+                  data: ''
+              }))
+          }));
+
+      return {
+          email,
+          passwordHash,
+          updatedAt: Date.now(),
+          user: { ...userRec },
+          tasks: this.getTasks(userId).map(({ user_id, ...rest }) => rest),
+          tests: this.getTests(userId).map(({ user_id, ...rest }) => rest),
+          projects: this.getProjects(userId).map(({ user_id, ...rest }) => rest),
+          sessions: this.getSessions(userId).map(({ user_id, ...rest }) => rest),
+          flashcard_decks: this.getFlashcardDecks(userId),
+          chat_sessions: this.getChatSessions(userId),
+          chat_history: userChatHistory,
+          settings
+      };
+  }
+
+  public importUserBundle(bundle: UserSyncBundle): UserRecord {
+      this.suppressNotify = true;
+      try {
+          const incomingUser = bundle.user;
+          const userId = incomingUser.id;
+          const existingIdx = this.db.users.findIndex(
+              u => u.id === userId || u.email.toLowerCase() === incomingUser.email.toLowerCase()
+          );
+
+          // If local already had a different ID for same email, unify on incoming userId
+          const oldId = existingIdx !== -1 ? this.db.users[existingIdx].id : null;
+          if (existingIdx !== -1) {
+              this.db.users[existingIdx] = { ...incomingUser };
+          } else {
+              this.db.users.push({ ...incomingUser });
+          }
+
+          const matchesOldOrNew = (uid: string) => uid === userId || (oldId !== null && uid === oldId);
+
+          this.db.tasks = this.db.tasks.filter(t => !matchesOldOrNew(t.user_id));
+          (bundle.tasks || []).forEach(t => this.db.tasks.push({ ...t, user_id: userId }));
+
+          this.db.tests = this.db.tests.filter(t => !matchesOldOrNew(t.user_id));
+          (bundle.tests || []).forEach(t => this.db.tests.push({ ...t, user_id: userId }));
+
+          this.db.projects = this.db.projects.filter(p => !matchesOldOrNew(p.user_id));
+          (bundle.projects || []).forEach(p => this.db.projects.push({ ...p, user_id: userId }));
+
+          this.db.sessions = this.db.sessions.filter(s => !matchesOldOrNew(s.user_id));
+          (bundle.sessions || []).forEach(s => this.db.sessions.push({ ...s, user_id: userId }));
+
+          if (!this.db.flashcard_decks) this.db.flashcard_decks = [];
+          this.db.flashcard_decks = this.db.flashcard_decks.filter(d => !matchesOldOrNew(d.user_id));
+          (bundle.flashcard_decks || []).forEach(d => this.db.flashcard_decks.push({ ...d, user_id: userId }));
+
+          this.db.chat_sessions = this.db.chat_sessions.filter(s => !matchesOldOrNew(s.user_id));
+          (bundle.chat_sessions || []).forEach(s => this.db.chat_sessions.push({ ...s, user_id: userId }));
+
+          this.db.chat_history = this.db.chat_history.filter(c => !matchesOldOrNew(c.user_id));
+          (bundle.chat_history || []).forEach(c => {
+              this.db.chat_history.push({
+                  id: c.id || this.generateId(),
+                  user_id: userId,
+                  session_id: c.sessionId || c.session_id || '',
+                  role: c.role,
+                  text: c.text,
+                  timestamp: c.timestamp,
+                  attachments: c.attachments
+              });
+          });
+
+          if (bundle.settings) {
+              try {
+                  localStorage.setItem(`settings_${userId}`, JSON.stringify(bundle.settings));
+              } catch {}
+          }
+
+          this.saveDB();
+          return incomingUser;
+      } finally {
+          this.suppressNotify = false;
+      }
   }
 }
 

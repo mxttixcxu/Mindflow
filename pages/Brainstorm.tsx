@@ -5,6 +5,7 @@ import { useStudy, generateId } from '../context/StudyContext';
 import { useUI } from '../context/UIContext';
 import { ArrowRight, Loader2, Sparkles, CheckCircle, Brain, Calendar, X } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
+import VoiceMicButton from '../components/VoiceMicButton';
 import { Task, Test, Project } from '../types';
 import { normalizeDate } from '../utils/dateUtils';
 
@@ -140,10 +141,17 @@ const Brainstorm = () => {
           placeholder={t('brainstorm.placeholder')}
           className="w-full h-64 p-8 text-base bg-transparent border-none text-[var(--text-main)] placeholder-[var(--text-muted)] focus:ring-0 resize-none font-sans tracking-wide leading-relaxed outline-none"
         />
-        <div className="flex justify-between items-center p-4 border-t border-[var(--border)] bg-[var(--bg-input)]">
-          <span className="text-[10px] text-[var(--text-muted)] font-mono uppercase tracking-wider pl-2">
-            {input.length} chars • ⌘/Ctrl + Enter
-          </span>
+        <div className="flex justify-between items-center p-4 border-t border-[var(--border)] bg-[var(--bg-input)] gap-2">
+          <div className="flex items-center gap-2">
+            <VoiceMicButton
+              onTranscript={(spoken) => setInput(prev => prev ? `${prev.trimEnd()} ${spoken}` : spoken)}
+              className="w-9 h-9 rounded-xl border border-[var(--border)] bg-[var(--bg-card)]"
+              size={16}
+            />
+            <span className="text-[10px] text-[var(--text-muted)] font-mono uppercase tracking-wider">
+              {input.length} chars <span className="hidden sm:inline">• ⌘/Ctrl + Enter</span>
+            </span>
+          </div>
           <button
             onClick={handleAnalyze}
             disabled={isAnalyzing || !input.trim()}

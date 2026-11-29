@@ -1,7 +1,7 @@
-
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { User } from '../types';
 import { dbService } from '../services/DatabaseService';
+import { syncService } from '../services/SyncService';
 import { Loader2 } from 'lucide-react';
 
 interface AuthContextType {
@@ -11,6 +11,7 @@ interface AuthContextType {
   updateUserStats: (xp: number, newBadges?: string[]) => void;
   updateUserAvatar: (avatar: string) => void;
   updateUserName: (name: string) => void;
+  refreshUserFromDb: () => void;
   isAuthenticated: boolean;
   isLoading: boolean;
 }
@@ -19,9 +20,34 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 const SESSION_KEY = 'mindflow_active_session_id_sql';
 
+function recordToUser(userRecord: { id: string; name: string; email: string; xp: number; level: number; avatar?: string; badges: string }): User {
+  let parsedBadges = [];
+  try {
+    parsedBadges = JSON.parse(userRecord.badges || '[]');
+  } catch {
+    parsedBadges = [];
+  }
+  return {
+    id: userRecord.id,
+    name: userRecord.name,
+    email: userRecord.email,
+    xp: userRecord.xp,
+    level: userRecord.level,
+    avatar: userRecord.avatar,
+    badges: parsedBadges,
+  };
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+
+  const refreshUserFromDb = useCallback(() => {
+    const activeId = localStorage.getItem(SESSION_KEY);
+    if (!activeId) return;
+    const rec = dbService.getUserById(activeId);
+    if (rec) setUser(recordToUser(rec));
+  }, []);
 
   // Load initial user on mount
   useEffect(() => {
@@ -31,91 +57,109 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (activeId) {
           const userRecord = dbService.getUserById(activeId);
           if (userRecord) {
-            setUser({
-                id: userRecord.id,
-                name: userRecord.name,
-                email: userRecord.email,
-                xp: userRecord.xp,
-                level: userRecord.level,
-                avatar: userRecord.avatar,
-                badges: JSON.parse(userRecord.badges)
-            });
+            setUser(recordToUser(userRecord));
           }
         }
       } catch (e) {
-        console.error("Auth Load Error", e);
+        console.error('Auth Load Error', e);
       } finally {
         setIsLoading(false);
       }
     };
-    
+
     loadUser();
   }, []);
 
-  const authenticate = async (email: string, password: string, isRegister: boolean, name?: string): Promise<string | null> => {
-    // Simulate API delay
-    await new Promise(resolve => setTimeout(resolve, 500));
-    
-    const existingUser = dbService.getUserByEmail(email);
+  const authenticate = async (
+    email: string,
+    password: string,
+    isRegister: boolean,
+    name?: string
+  ): Promise<string | null> => {
+    const cleanEmail = email.trim();
+    const existingLocal = dbService.getUserByEmail(cleanEmail);
 
     if (isRegister) {
-      if (existingUser) {
-        // IMPROVEMENT: If credentials match existing account, just log them in
-        if (existingUser.password === password) {
-             const userObj: User = {
-                 id: existingUser.id,
-                 name: existingUser.name,
-                 email: existingUser.email,
-                 xp: existingUser.xp,
-                 level: existingUser.level,
-                 avatar: existingUser.avatar,
-                 badges: JSON.parse(existingUser.badges)
-             };
-             setUser(userObj);
-             localStorage.setItem(SESSION_KEY, existingUser.id);
-             return null;
+      if (existingLocal) {
+        if (existingLocal.password === password) {
+          setUser(recordToUser(existingLocal));
+          localStorage.setItem(SESSION_KEY, existingLocal.id);
+          return null;
         }
-        return "Account already exists. Please login.";
+        return 'Account already exists. Please login.';
       }
-      
-      const newRecord = dbService.createUser(email, password, name || 'Student');
-      
-      const newUser: User = {
-        id: newRecord.id,
-        name: newRecord.name,
-        email: newRecord.email,
-        xp: newRecord.xp,
-        level: newRecord.level,
-        badges: JSON.parse(newRecord.badges)
-      };
 
-      setUser(newUser);
-      localStorage.setItem(SESSION_KEY, newUser.id);
+      // Check remote server / Supabase before creating duplicate account on a second device!
+      const remoteCheck = await syncService.remoteAuth(cleanEmail, password);
+      if (remoteCheck.found) {
+        if (remoteCheck.authorized && remoteCheck.bundle) {
+          const imported = dbService.importUserBundle(remoteCheck.bundle);
+          setUser(recordToUser(imported));
+          localStorage.setItem(SESSION_KEY, imported.id);
+          return null;
+        }
+        return 'Account already exists on synced device. Please login.';
+      }
+
+      const newRecord = dbService.createUser(cleanEmail, password, name?.trim() || 'Student');
+      setUser(recordToUser(newRecord));
+      localStorage.setItem(SESSION_KEY, newRecord.id);
+
+      // Push new account immediately to sync server / cloud
+      const bundle = dbService.exportUserBundle(newRecord.id);
+      if (bundle) {
+        syncService.pushBundle(bundle).catch(() => {});
+      }
       return null;
     } else {
-      // Login
-      if (!existingUser) {
-        return "Account not found.";
+      // Login: try local first, then check remote server / Supabase (fixes phone login!)
+      if (existingLocal) {
+        if (existingLocal.password !== password) {
+          // Verify if password was updated on another synced device
+          const remoteCheck = await syncService.remoteAuth(cleanEmail, password);
+          if (remoteCheck.found && remoteCheck.authorized && remoteCheck.bundle) {
+            const imported = dbService.importUserBundle(remoteCheck.bundle);
+            setUser(recordToUser(imported));
+            localStorage.setItem(SESSION_KEY, imported.id);
+            return null;
+          }
+          return 'Incorrect password.';
+        }
+
+        // Pull newer remote data if available before finishing login
+        const remoteBundle = await syncService.pullBundle(cleanEmail, password);
+        if (remoteBundle) {
+          const localTs = Number(localStorage.getItem(`mindflow_sync_ts_${existingLocal.id}`) || '0');
+          if (remoteBundle.updatedAt > localTs) {
+            const imported = dbService.importUserBundle(remoteBundle);
+            localStorage.setItem(`mindflow_sync_ts_${imported.id}`, String(remoteBundle.updatedAt));
+            setUser(recordToUser(imported));
+            localStorage.setItem(SESSION_KEY, imported.id);
+            return null;
+          }
+        }
+
+        setUser(recordToUser(existingLocal));
+        localStorage.setItem(SESSION_KEY, existingLocal.id);
+        return null;
       }
-      
-      // Password check - Plain text comparison as requested
-      if (existingUser.password !== password) {
-        return "Incorrect password.";
+
+      // Not in this device's localStorage (e.g., logging in from phone!) -> check server / Supabase!
+      const remoteCheck = await syncService.remoteAuth(cleanEmail, password);
+      if (remoteCheck.found) {
+        if (!remoteCheck.authorized) {
+          return 'Incorrect password.';
+        }
+        if (remoteCheck.bundle) {
+          const imported = dbService.importUserBundle(remoteCheck.bundle);
+          localStorage.setItem(`mindflow_sync_ts_${imported.id}`, String(remoteCheck.bundle.updatedAt || Date.now()));
+          setUser(recordToUser(imported));
+          localStorage.setItem(SESSION_KEY, imported.id);
+          return null;
+        }
       }
-      
-      const userObj: User = {
-        id: existingUser.id,
-        name: existingUser.name,
-        email: existingUser.email,
-        xp: existingUser.xp,
-        level: existingUser.level,
-        avatar: existingUser.avatar,
-        badges: JSON.parse(existingUser.badges)
-      };
-      
-      setUser(userObj);
-      localStorage.setItem(SESSION_KEY, existingUser.id);
-      return null;
+
+      return 'Account not found. Assicurati di aver aperto prima MindFlow sul Mac (o attivato la Sync Cloud) per sincronizzare il profilo.';
     }
   };
 
@@ -124,67 +168,77 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     localStorage.removeItem(SESSION_KEY);
   };
 
-  const updateUserStats = (addedXp: number, newBadgeIds: string[] = []) => {
-    if (!user) return;
-
+  const updateUserStats = useCallback((addedXp: number, newBadgeIds: string[] = []) => {
     setUser(prev => {
       if (!prev) return null;
       const newXp = prev.xp + addedXp;
       const newLevel = Math.floor(newXp / 1000) + 1;
-      
+
       const currentBadgeIds = new Set(prev.badges.map(b => b.id));
-      const badgesToAdd = newBadgeIds.filter(id => !currentBadgeIds.has(id)).map(id => ({
-        id,
-        name: 'Achievement Unlocked', 
-        description: 'New badge earned', 
-        icon: '🏆',
-        unlockedAt: new Date().toISOString()
-      }));
+      const badgesToAdd = newBadgeIds
+        .filter(id => !currentBadgeIds.has(id))
+        .map(id => ({
+          id,
+          name: 'Achievement Unlocked',
+          description: 'New badge earned',
+          icon: '🏆',
+          unlockedAt: new Date().toISOString(),
+        }));
 
       const updatedUser = {
         ...prev,
         xp: newXp,
         level: newLevel,
-        badges: [...prev.badges, ...badgesToAdd]
+        badges: [...prev.badges, ...badgesToAdd],
       };
 
-      // Sync to DB
       dbService.updateUser(updatedUser);
-
       return updatedUser;
     });
-  };
+  }, []);
 
-  const updateUserAvatar = (avatar: string) => {
-      setUser(prev => {
-          if (!prev) return null;
-          const updated = { ...prev, avatar };
-          dbService.updateUser(updated);
-          return updated;
-      });
-  };
+  const updateUserAvatar = useCallback((avatar: string) => {
+    setUser(prev => {
+      if (!prev) return null;
+      const updated = { ...prev, avatar };
+      dbService.updateUser(updated);
+      return updated;
+    });
+  }, []);
 
-  const updateUserName = (name: string) => {
-      const trimmed = name.trim();
-      if (!trimmed) return;
-      setUser(prev => {
-          if (!prev) return null;
-          const updated = { ...prev, name: trimmed };
-          dbService.updateUser(updated);
-          return updated;
-      });
-  };
+  const updateUserName = useCallback((name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    setUser(prev => {
+      if (!prev) return null;
+      const updated = { ...prev, name: trimmed };
+      dbService.updateUser(updated);
+      return updated;
+    });
+  }, []);
 
   if (isLoading) {
-      return (
-          <div className="min-h-screen bg-[#0b0b0b] flex items-center justify-center">
-              <Loader2 className="animate-spin text-violet-500" size={32} />
-          </div>
-      );
+    return (
+      <div className="min-h-screen bg-[#0b0b0b] flex items-center justify-center">
+        <Loader2 className="animate-spin text-violet-500" size={32} />
+      </div>
+    );
   }
 
   return (
-    <AuthContext.Provider value={{ user, authenticate, logout, updateUserStats, updateUserAvatar, updateUserName, isAuthenticated: !!user, isLoading }}>
+    <AuthContext.Provider
+      value={{
+        user,
+        authenticate,
+        logout,
+        updateUserStats,
+        updateUserAvatar,
+        updateUserName,
+        refreshUserFromDb,
+        isAuthenticated: !!user,
+        isLoading,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );
@@ -192,6 +246,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
 export const useAuth = () => {
   const context = useContext(AuthContext);
-  if (!context) throw new Error("useAuth must be used within an AuthProvider");
+  if (!context) throw new Error('useAuth must be used within an AuthProvider');
   return context;
 };

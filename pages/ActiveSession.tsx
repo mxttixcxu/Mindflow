@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { useUI } from '../context/UIContext';
 import { playTimerChime, SOUND_COLORS } from '../utils/soundConfig';
 import { getAccentPalette } from '../utils/themeConfig';
+import VoiceMicButton from '../components/VoiceMicButton';
 import { Play, Pause, Square, BrainCircuit, Star, Timer, BookOpen, Repeat, Zap, SkipForward, TrendingUp, Loader2, X, Maximize, Minimize, ParkingSquare, Ghost, PencilLine, FileQuestion, Plus, Minus, Coffee, Volume2, VolumeX } from 'lucide-react';
 import { Session } from '../types';
 
@@ -242,6 +243,22 @@ const ActiveSession = () => {
     }
     return () => clearInterval(interval);
   }, [isActive, endTime, handlePhaseComplete]);
+
+  // Update browser tab title with live ActiveSession countdown
+  useEffect(() => {
+    if (step !== 'timer' || !isActive) {
+      document.title = 'MindFlow';
+      return;
+    }
+    const mins = Math.floor(timeLeft / 60);
+    const secs = timeLeft % 60;
+    const formatted = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+    const prefix = pomodoroConfig.mode === 'focus' ? '🎯' : '☕';
+    document.title = `${prefix} ${formatted} · ${sessionData.title} · MindFlow`;
+    return () => {
+      document.title = 'MindFlow';
+    };
+  }, [step, isActive, timeLeft, pomodoroConfig.mode, sessionData.title]);
 
   const formatTime = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
@@ -534,7 +551,14 @@ const ActiveSession = () => {
         <div className="flex flex-col items-center justify-center min-h-screen bg-[var(--bg-main)] text-[var(--text-main)] p-6 animate-fade-in transition-colors">
             <div className="bg-[var(--bg-card)] p-8 rounded-2xl border border-[var(--border)] shadow-2xl max-w-xl w-full relative">
                 <button onClick={handleExit} className="absolute top-4 right-4 p-2 text-[var(--text-muted)] hover:text-[var(--text-main)] transition-colors rounded-full hover:bg-[var(--bg-input)]"><X size={20} /></button>
-                <h2 className="text-xl font-bold mb-4 flex items-center gap-2 text-[var(--text-main)]"><FileQuestion className="text-blue-500" /> {getPrimingTitle()}</h2>
+                <div className="flex items-center justify-between gap-2 mb-4 pr-8">
+                  <h2 className="text-xl font-bold flex items-center gap-2 text-[var(--text-main)]"><FileQuestion className="text-blue-500" /> {getPrimingTitle()}</h2>
+                  <VoiceMicButton
+                    onTranscript={(spoken) => setPrimingQuestions(prev => prev ? `${prev.trimEnd()} ${spoken}` : spoken)}
+                    className="w-9 h-9 rounded-xl border border-[var(--border)] bg-[var(--bg-input)] shrink-0"
+                    size={16}
+                  />
+                </div>
                 <p className="text-sm text-[var(--text-muted)] mb-6">{getPrimingDesc()}</p>
                 <textarea value={primingQuestions} onChange={(e) => setPrimingQuestions(e.target.value)} placeholder={getPrimingPlaceholder()} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-xl p-4 text-sm focus:border-blue-500 outline-none h-48 resize-none mb-6 font-mono leading-relaxed" autoFocus />
                 <div className="flex items-center gap-3">
@@ -569,7 +593,14 @@ const ActiveSession = () => {
 
           <div className="space-y-6">
             <div className="animate-slide-up">
-                <label className="block text-xs uppercase tracking-wider text-[var(--text-muted)] mb-2 font-bold flex items-center gap-2"><PencilLine size={14} /> {getOutcomeLabel()}</label>
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <label className="text-xs uppercase tracking-wider text-[var(--text-muted)] font-bold flex items-center gap-2"><PencilLine size={14} /> {getOutcomeLabel()}</label>
+                  <VoiceMicButton
+                    onTranscript={(spoken) => setLearningOutcome(prev => prev ? `${prev.trimEnd()} ${spoken}` : spoken)}
+                    className="w-8 h-8 rounded-lg border border-[var(--border)] bg-[var(--bg-input)] shrink-0"
+                    size={15}
+                  />
+                </div>
                 <textarea value={learningOutcome} onChange={(e) => setLearningOutcome(e.target.value)} placeholder={getOutcomePlaceholder()} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-xl p-3 text-sm focus:border-violet-500 outline-none h-32 resize-none" />
             </div>
 

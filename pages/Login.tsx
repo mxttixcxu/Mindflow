@@ -3,7 +3,8 @@ import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useStudy } from '../context/StudyContext';
 import { useUI } from '../context/UIContext';
-import { ArrowRight, Lock, Mail, User as UserIcon, Hexagon, Loader2, AlertCircle, Trash2, Database } from 'lucide-react';
+import { getCloudConfig, saveCloudConfig, syncService } from '../services/SyncService';
+import { ArrowRight, Lock, Mail, User as UserIcon, Hexagon, Loader2, AlertCircle, Trash2, Database, Cloud } from 'lucide-react';
 
 const Login = () => {
   const { authenticate } = useAuth();
@@ -16,6 +17,26 @@ const Login = () => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
+
+  // Optional Supabase Cloud setup right on login screen (useful when opening on a new phone!)
+  const [showCloudSetup, setShowCloudSetup] = useState(false);
+  const [sbUrl, setSbUrl] = useState(() => getCloudConfig().url);
+  const [sbKey, setSbKey] = useState(() => getCloudConfig().anonKey);
+  const [cloudSaving, setCloudSaving] = useState(false);
+
+  const handleSaveCloudOnLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCloudSaving(true);
+    const res = await syncService.testSupabaseConnection(sbUrl, sbKey);
+    setCloudSaving(false);
+    if (!res.ok) {
+      showToast(`Supabase: ${res.error}`, 'error');
+      return;
+    }
+    saveCloudConfig({ url: sbUrl, anonKey: sbKey, enabled: true });
+    showToast('Supabase Cloud collegato! Ora accedi con la tua email e password.', 'success');
+    setShowCloudSetup(false);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -201,22 +222,59 @@ const Login = () => {
           </div>
         </div>
 
-        {/* Reset Actions */}
-        <div className="mt-12 flex flex-col gap-3 items-center opacity-60 hover:opacity-100 transition-opacity">
-            <button 
-                onClick={handleSmartReset}
-                className="text-[10px] text-amber-500 flex items-center gap-2 font-mono uppercase tracking-widest hover:underline"
-                title="Clears chat history but keeps your account safe"
+        {/* Reset & Cloud Sync Actions */}
+        <div className="mt-8 flex flex-col gap-3 items-center">
+            <button
+                onClick={() => setShowCloudSetup(!showCloudSetup)}
+                className="text-[11px] text-violet-400 flex items-center gap-1.5 font-mono hover:underline"
             >
-                <Database size={12} /> Fix Storage (Smart Clean)
+                <Cloud size={13} /> {showCloudSetup ? 'Nascondi Supabase Cloud' : 'Collega Supabase Cloud (opzionale)'}
             </button>
-             <button 
-                onClick={handleFactoryReset}
-                className="text-[10px] text-rose-500 flex items-center gap-2 font-mono uppercase tracking-widest hover:underline"
-                title="Deletes EVERYTHING. Use as last resort."
-            >
-                <Trash2 size={12} /> Factory Reset (Delete All)
-            </button>
+
+            {showCloudSetup && (
+              <form onSubmit={handleSaveCloudOnLogin} className="w-full bg-[var(--bg-card)] border border-violet-500/30 rounded-xl p-4 space-y-2.5 animate-fade-in">
+                <input
+                  type="url"
+                  value={sbUrl}
+                  onChange={e => setSbUrl(e.target.value)}
+                  placeholder="https://xxxxx.supabase.co"
+                  className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-lg px-3 py-2 text-xs font-mono text-[var(--text-main)] outline-none focus:border-violet-500"
+                  required
+                />
+                <input
+                  type="password"
+                  value={sbKey}
+                  onChange={e => setSbKey(e.target.value)}
+                  placeholder="Supabase Anon Key"
+                  className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-lg px-3 py-2 text-xs font-mono text-[var(--text-main)] outline-none focus:border-violet-500"
+                  required
+                />
+                <button
+                  type="submit"
+                  disabled={cloudSaving}
+                  className="w-full py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold transition-colors"
+                >
+                  {cloudSaving ? '...' : 'Collega Cloud'}
+                </button>
+              </form>
+            )}
+
+            <div className="flex flex-col gap-2.5 items-center opacity-60 hover:opacity-100 transition-opacity mt-2">
+              <button 
+                  onClick={handleSmartReset}
+                  className="text-[10px] text-amber-500 flex items-center gap-2 font-mono uppercase tracking-widest hover:underline"
+                  title="Clears chat history but keeps your account safe"
+              >
+                  <Database size={12} /> Fix Storage (Smart Clean)
+              </button>
+               <button 
+                  onClick={handleFactoryReset}
+                  className="text-[10px] text-rose-500 flex items-center gap-2 font-mono uppercase tracking-widest hover:underline"
+                  title="Deletes EVERYTHING. Use as last resort."
+              >
+                  <Trash2 size={12} /> Factory Reset (Delete All)
+              </button>
+            </div>
         </div>
       </div>
     </div>

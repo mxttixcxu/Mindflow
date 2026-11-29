@@ -1,14 +1,17 @@
 
 import React, { useState, useRef, useEffect, useCallback, useLayoutEffect } from 'react';
-import { getCoachResponseStream, generateChatTitle } from '../services/geminiService';
+import { useNavigate } from 'react-router-dom';
+import { getCoachResponseStream, generateChatTitle, generateFlashcards } from '../services/geminiService';
 import { analyzeYoutubeVideo, extractVideoId } from '../services/youtubeService';
-import { useStudy, useTimer } from '../context/StudyContext';
+import { useStudy, useTimer, generateId, getLocalDate } from '../context/StudyContext';
 import { useUI } from '../context/UIContext';
-import { Send, Bot, User, Hexagon, BookOpen, Paperclip, X, FileText, Image as ImageIcon, Network, AlertCircle, Code, Copy, Check, Youtube, Loader2, MessageSquarePlus, Trash2, Edit2, PanelLeft, Timer, ArrowDown, FileSearch, FileQuestion, Focus, Wand2, Sparkles } from 'lucide-react';
-import { Attachment, ChatMessage } from '../types';
+import { Send, Bot, User, Hexagon, BookOpen, Paperclip, X, FileText, Image as ImageIcon, Network, AlertCircle, Code, Copy, Check, Youtube, Loader2, MessageSquarePlus, Trash2, Edit2, PanelLeft, Timer, ArrowDown, FileSearch, FileQuestion, Focus, Wand2, Sparkles, Layers } from 'lucide-react';
+import { Attachment, ChatMessage, FlashcardDeck } from '../types';
 import RichText from '../components/RichText';
 import CoachActionCard from '../components/CoachActionCard';
+import VoiceMicButton from '../components/VoiceMicButton';
 import { extractCoachActions } from '../utils/coachActions';
+import { createFlashcard } from '../utils/sm2';
 
 // Helper function for attachments
 const getAttachmentIcon = (mimeType: string) => {
@@ -19,8 +22,27 @@ const getAttachmentIcon = (mimeType: string) => {
 };
 
 // Memoized Message Component
-const MessageBubble = React.memo(({ msg, copyLabel, copiedLabel, preparingLabel }: { msg: ChatMessage; copyLabel: string; copiedLabel: string; preparingLabel: string }) => {
+const MessageBubble = React.memo(({
+    msg,
+    copyLabel,
+    copiedLabel,
+    preparingLabel,
+    toFlashcardsLabel,
+    generatingFlashcardsLabel,
+    onCreateFlashcards,
+    isStreamingMessage = false,
+}: {
+    msg: ChatMessage;
+    copyLabel: string;
+    copiedLabel: string;
+    preparingLabel: string;
+    toFlashcardsLabel: string;
+    generatingFlashcardsLabel: string;
+    onCreateFlashcards?: (text: string) => Promise<void>;
+    isStreamingMessage?: boolean;
+}) => {
     const [copied, setCopied] = useState(false);
+    const [creatingDeck, setCreatingDeck] = useState(false);
 
     const parsed = msg.role === 'model' ? extractCoachActions(msg.text) : null;
     const displayText = parsed ? parsed.cleanText : msg.text;
@@ -31,6 +53,16 @@ const MessageBubble = React.memo(({ msg, copyLabel, copiedLabel, preparingLabel 
             setCopied(true);
             setTimeout(() => setCopied(false), 1800);
         }).catch(() => {});
+    };
+
+    const handleFlashcardsClick = async () => {
+        if (!onCreateFlashcards || creatingDeck || !displayText.trim()) return;
+        setCreatingDeck(true);
+        try {
+            await onCreateFlashcards(displayText);
+        } finally {
+            setCreatingDeck(false);
+        }
     };
 
     // Check for explicit error states from API
@@ -91,18 +123,29 @@ const MessageBubble = React.memo(({ msg, copyLabel, copiedLabel, preparingLabel 
                     </div>
                 </div>
 
-                {msg.role === 'model' && displayText && (
-                    <button
-                        onClick={handleCopy}
-                        className="ml-11 mt-0.5 text-[10px] text-[var(--text-muted)] hover:text-[var(--text-main)] opacity-0 group-hover/msg:opacity-100 transition-opacity flex items-center gap-1"
-                    >
-                        {copied ? <><Check size={11} className="text-emerald-500" /> {copiedLabel}</> : <><Copy size={11} /> {copyLabel}</>}
-                    </button>
+                {msg.role === 'model' && displayText && !isStreamingMessage && (
+                    <div className="ml-11 mt-0.5 flex items-center gap-3 opacity-80 sm:opacity-0 sm:group-hover/msg:opacity-100 transition-opacity">
+                        <button
+                            onClick={handleCopy}
+                            className="text-[10px] text-[var(--text-muted)] hover:text-[var(--text-main)] flex items-center gap-1"
+                        >
+                            {copied ? <><Check size={11} className="text-emerald-500" /> {copiedLabel}</> : <><Copy size={11} /> {copyLabel}</>}
+                        </button>
+                        {onCreateFlashcards && displayText.length > 40 && (
+                            <button
+                                onClick={handleFlashcardsClick}
+                                disabled={creatingDeck}
+                                className="text-[10px] text-violet-400 hover:text-violet-300 disabled:opacity-50 flex items-center gap-1 font-medium"
+                            >
+                                {creatingDeck ? <><Loader2 size={11} className="animate-spin" /> {generatingFlashcardsLabel}</> : <><Layers size={11} /> {toFlashcardsLabel}</>}
+                            </button>
+                        )}
+                    </div>
                 )}
             </div>
         </div>
     );
-}, (prev, next) => prev.msg.text === next.msg.text && prev.msg.timestamp === next.msg.timestamp && prev.copyLabel === next.copyLabel);
+}, (prev, next) => prev.msg.text === next.msg.text && prev.msg.timestamp === next.msg.timestamp && prev.copyLabel === next.copyLabel && prev.isStreamingMessage === next.isStreamingMessage);
 
 const Chat = () => {
   const { 
@@ -114,12 +157,39 @@ const Chat = () => {
       deleteChatSession,
       renameChatSession,
       addChatMessage, 
+      addDeck,
       tasks, tests, projects, stats, t, drafts, updateDraft, settings, clearChat,
       isFocusSessionActive, toggleFocusSession
   } = useStudy();
 
   const { timer, setTimerVisibility } = useTimer();
   const { showToast } = useUI();
+  const navigate = useNavigate();
+
+  const handleTurnMessageIntoFlashcards = async (messageText: string) => {
+      try {
+          const cards = await generateFlashcards([], settings.language, messageText.slice(0, 12000));
+          if (!cards || cards.length === 0) {
+              showToast(settings.language === 'it' ? 'Impossibile generare flashcard da questo messaggio.' : 'Could not generate flashcards from this message.', 'warning');
+              return;
+          }
+          const sessionTitle = chatSessions.find(s => s.id === currentChatSessionId)?.title || 'AI Coach';
+          const today = getLocalDate();
+          const deck: FlashcardDeck = {
+              id: generateId(),
+              title: `${sessionTitle}`,
+              subject: 'AI Coach',
+              cards: cards.map(c => createFlashcard(generateId(), c.front, c.back, today)),
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+          };
+          addDeck(deck);
+          showToast(`${cards.length} ${t('chat.flashcardsCreated')}`, 'success', deck.title);
+          navigate('/cards');
+      } catch (err: any) {
+          showToast(err?.message || 'Errore generazione flashcard.', 'error');
+      }
+  };
 
   const [input, setInput] = useState(drafts.chatInput);
   const [isLoading, setIsLoading] = useState(false);
@@ -418,7 +488,7 @@ const Chat = () => {
   };
 
   return (
-    <div className={`flex bg-[var(--bg-main)] overflow-hidden ${isFocusSessionActive ? 'h-[calc(100vh-5.5rem)]' : 'h-screen'}`}>
+    <div className={`flex bg-[var(--bg-main)] overflow-hidden ${isFocusSessionActive ? 'h-[calc(100vh-10rem)] md:h-[calc(100vh-5.5rem)]' : 'h-[calc(100vh-4.5rem)] md:h-screen'}`}>
       
       {/* SESSIONS SIDEBAR */}
       <div 
@@ -547,6 +617,9 @@ const Chat = () => {
                     copyLabel={t('chat.copy')}
                     copiedLabel={t('chat.copied')}
                     preparingLabel={t('chat.actions.preparing')}
+                    toFlashcardsLabel={t('chat.toFlashcards')}
+                    generatingFlashcardsLabel={t('chat.generatingFlashcards')}
+                    onCreateFlashcards={handleTurnMessageIntoFlashcards}
                 />
             ))}
 
@@ -575,6 +648,9 @@ const Chat = () => {
                         copyLabel={t('chat.copy')}
                         copiedLabel={t('chat.copied')}
                         preparingLabel={t('chat.actions.preparing')}
+                        toFlashcardsLabel={t('chat.toFlashcards')}
+                        generatingFlashcardsLabel={t('chat.generatingFlashcards')}
+                        isStreamingMessage
                     />
                 ) : (
                     <div className="flex justify-start animate-pulse">
@@ -657,11 +733,16 @@ const Chat = () => {
                     </div>
                 )}
 
-                <div className="flex items-end p-2 gap-2">
+                <div className="flex items-end p-2 gap-1.5 sm:gap-2">
                     <input type="file" ref={fileInputRef} onChange={handleFileSelect} className="hidden" multiple />
-                    <button onClick={() => fileInputRef.current?.click()} className="h-11 w-11 text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-hover)] rounded-xl transition-colors flex items-center justify-center shrink-0 mb-0.5">
-                        <Paperclip size={20} />
+                    <button onClick={() => fileInputRef.current?.click()} className="h-11 w-10 sm:w-11 text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-hover)] rounded-xl transition-colors flex items-center justify-center shrink-0 mb-0.5">
+                        <Paperclip size={19} />
                     </button>
+                    <VoiceMicButton
+                        onTranscript={(spoken) => setInput(prev => prev ? `${prev.trimEnd()} ${spoken}` : spoken)}
+                        className="h-11 w-10 sm:w-11 rounded-xl shrink-0 mb-0.5"
+                        size={19}
+                    />
                     <textarea
                         ref={textareaRef}
                         rows={1}

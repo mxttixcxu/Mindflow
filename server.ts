@@ -919,9 +919,138 @@ Respond in English using clean Markdown with these sections:
     }
   });
 
-  // 7. Health check & explicit JSON 404 for unknown /api routes
+  // 7. Health check, Multi-device Sync (Local Server + optional Supabase) & explicit JSON 404
+  const SYNC_DATA_DIR = path.join(__dirname, 'data');
+  const SYNC_FILE_PATH = path.join(SYNC_DATA_DIR, 'mindflow-sync.json');
+
+  const serverSupabaseUrl = (process.env.SUPABASE_URL || '').trim().replace(/\/$/, '');
+  const serverSupabaseKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
+  const useServerSupabase = Boolean(serverSupabaseUrl && serverSupabaseKey);
+
+  const readLocalSyncStore = (): Record<string, any> => {
+    try {
+      if (fs.existsSync(SYNC_FILE_PATH)) {
+        return JSON.parse(fs.readFileSync(SYNC_FILE_PATH, 'utf8')) || {};
+      }
+    } catch {
+      // ignore corrupted file
+    }
+    return {};
+  };
+
+  const writeLocalSyncStore = (store: Record<string, any>) => {
+    try {
+      if (!fs.existsSync(SYNC_DATA_DIR)) {
+        fs.mkdirSync(SYNC_DATA_DIR, { recursive: true });
+      }
+      fs.writeFileSync(SYNC_FILE_PATH, JSON.stringify(store, null, 2), 'utf8');
+    } catch (e) {
+      console.error('[Sync] Failed writing local sync store:', e);
+    }
+  };
+
+  const getSyncedRecord = async (email: string): Promise<{ passwordHash: string; bundle: any } | null> => {
+    const key = email.trim().toLowerCase();
+    if (useServerSupabase) {
+      try {
+        const resp = await fetch(
+          `${serverSupabaseUrl}/rest/v1/mindflow_sync?email=eq.${encodeURIComponent(key)}&select=email,password_hash,payload,updated_at`,
+          {
+            headers: {
+              apikey: serverSupabaseKey,
+              Authorization: `Bearer ${serverSupabaseKey}`,
+            },
+          }
+        );
+        if (resp.ok) {
+          const rows: any = await resp.json();
+          if (Array.isArray(rows) && rows.length > 0) {
+            return { passwordHash: rows[0].password_hash, bundle: rows[0].payload };
+          }
+          return null;
+        }
+      } catch (e) {
+        console.warn('[Sync] Supabase read failed, falling back to local file:', e);
+      }
+    }
+    const store = readLocalSyncStore();
+    return store[key] || null;
+  };
+
+  const setSyncedRecord = async (email: string, passwordHash: string, bundle: any): Promise<void> => {
+    const key = email.trim().toLowerCase();
+    if (useServerSupabase) {
+      try {
+        const resp = await fetch(`${serverSupabaseUrl}/rest/v1/mindflow_sync?on_conflict=email`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            apikey: serverSupabaseKey,
+            Authorization: `Bearer ${serverSupabaseKey}`,
+            Prefer: 'resolution=merge-duplicates',
+          },
+          body: JSON.stringify({
+            email: key,
+            password_hash: passwordHash,
+            payload: bundle,
+            updated_at: bundle.updatedAt || Date.now(),
+          }),
+        });
+        if (resp.ok) return;
+      } catch (e) {
+        console.warn('[Sync] Supabase write failed, falling back to local file:', e);
+      }
+    }
+    const store = readLocalSyncStore();
+    store[key] = { passwordHash, bundle };
+    writeLocalSyncStore(store);
+  };
+
+  app.get('/api/sync/status', (_req: Request, res: Response) => {
+    res.json({ ok: true, backend: useServerSupabase ? 'supabase' : 'local-server' });
+  });
+
+  app.post('/api/sync/auth', async (req: Request, res: Response) => {
+    try {
+      const { email, passwordHash, rawPassword } = req.body || {};
+      if (!email || !passwordHash) {
+        return res.status(400).json({ error: 'Email and passwordHash required.' });
+      }
+      const existing = await getSyncedRecord(email);
+      if (!existing) {
+        return res.json({ found: false, authorized: false });
+      }
+      const matches =
+        existing.passwordHash === passwordHash ||
+        (rawPassword && existing.bundle?.user?.password === rawPassword);
+      if (!matches) {
+        return res.status(401).json({ found: true, authorized: false, error: 'Incorrect password.' });
+      }
+      return res.json({ found: true, authorized: true, bundle: existing.bundle });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Sync auth failed.' });
+    }
+  });
+
+  app.post('/api/sync/push', async (req: Request, res: Response) => {
+    try {
+      const { email, passwordHash, bundle } = req.body || {};
+      if (!email || !passwordHash || !bundle) {
+        return res.status(400).json({ error: 'Invalid sync payload.' });
+      }
+      const existing = await getSyncedRecord(email);
+      if (existing && existing.passwordHash && existing.passwordHash !== passwordHash) {
+        return res.status(401).json({ error: 'Unauthorized sync update.' });
+      }
+      await setSyncedRecord(email, passwordHash, bundle);
+      res.json({ ok: true, backend: useServerSupabase ? 'supabase' : 'local-server', updatedAt: bundle.updatedAt || Date.now() });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Sync push failed.' });
+    }
+  });
+
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ ok: true, mode: isProd ? 'production' : 'development' });
+    res.json({ ok: true, mode: isProd ? 'production' : 'development', syncBackend: useServerSupabase ? 'supabase' : 'local-server' });
   });
 
   app.all('/api/{*splat}', (req: Request, res: Response) => {

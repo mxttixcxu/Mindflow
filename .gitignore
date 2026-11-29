@@ -19,8 +19,9 @@ dist-ssr
 *.local
 env.local
 
-# Personal database backups
+# Personal database backups & local sync store
 *.sql
+data/
 
 # macOS & Editor files
 .DS_Store

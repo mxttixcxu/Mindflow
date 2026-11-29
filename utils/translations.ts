@@ -28,7 +28,15 @@ export const translations = {
       logout: "Log Out",
       timer: "Timer",
       sounds: "Sounds",
-      focusSession: "Focus Session"
+      focusSession: "Focus Session",
+      more: "More"
+    },
+    voice: {
+      start: "Start voice dictation",
+      stop: "Stop listening",
+      notSupported: "Voice dictation is not supported in this browser.",
+      permissionDenied: "Microphone permission denied. Enable it in browser settings.",
+      error: "Voice recognition error. Please try again."
     },
     common: {
       edit: "Edit",
@@ -188,7 +196,10 @@ export const translations = {
       newChat: "New Chat",
       noChats: "No previous conversations.",
       copy: "Copy",
-      copied: "Copied"
+      copied: "Copied",
+      toFlashcards: "Turn into Flashcards",
+      generatingFlashcards: "Creating Flashcards...",
+      flashcardsCreated: "flashcards saved to your SM-2 Library!"
     },
     cardStudy: {
       title: "Active Study Center",
@@ -277,7 +288,12 @@ export const translations = {
       csvImportError: "No valid Front/Back rows found in the CSV file.",
       cardsImported: "cards imported from CSV!",
       cardAdded: "Card added to deck.",
-      cardUpdated: "Card updated."
+      cardUpdated: "Card updated.",
+      audioMode: "Audio Mode",
+      listen: "Listen",
+      stopAudio: "Stop",
+      swipeHint: "Swipe left = Again • Swipe right = Good • Tap to flip",
+      ttsNotSupported: "Text-to-speech is not supported in this browser."
     },
     activeSession: {
       context: "Context (Time)",
@@ -505,7 +521,22 @@ export const translations = {
       warning: "Warning: Passwords in export are stored as plain text. Importing will merge data with your current account.",
       dangerZone: "Danger Zone",
       resetData: "Factory Reset",
-      resetConfirm: "This will wipe all data permanently. Are you sure?"
+      resetConfirm: "This will wipe all data permanently. Are you sure?",
+      cloudSyncTitle: "Multi-Device & Cloud Sync",
+      localServerSync: "Local Server (Wi-Fi)",
+      cloudSyncDesc: "MindFlow automatically syncs your account & study data across devices connected to this server. Optionally connect a free Supabase project for 24/7 Cloud Sync everywhere.",
+      lastSynced: "Last synced",
+      syncNow: "Sync Now",
+      syncSuccess: "Data synchronized across devices!",
+      syncFailed: "Sync failed. Check server or cloud connection.",
+      enableSupabase: "Configure Supabase Cloud (Optional)",
+      copySql: "Copy Setup SQL",
+      sqlCopied: "Supabase setup SQL copied to clipboard!",
+      testAndSave: "Test & Save Cloud Sync",
+      cloudConnected: "Supabase Cloud connected & synced!",
+      cloudSaved: "Cloud settings saved.",
+      cloudDisabled: "Supabase Cloud disabled (using local server sync).",
+      cloudTestFailed: "Could not reach Supabase table. Check URL, Anon Key and run the Setup SQL."
     },
     sounds: {
       title: "Focus Ambience",
@@ -658,7 +689,15 @@ export const translations = {
       logout: "Esci",
       timer: "Timer",
       sounds: "Suoni",
-      focusSession: "Sessione Focus"
+      focusSession: "Sessione Focus",
+      more: "Altro"
+    },
+    voice: {
+      start: "Avvia dettatura vocale",
+      stop: "Ferma ascolto",
+      notSupported: "La dettatura vocale non è supportata su questo browser.",
+      permissionDenied: "Permesso microfono negato. Abilitalo nelle impostazioni del browser.",
+      error: "Errore riconoscimento vocale. Riprova."
     },
     common: {
       edit: "Modifica",
@@ -818,7 +857,10 @@ export const translations = {
       newChat: "Nuova Chat",
       noChats: "Nessuna conversazione precedente.",
       copy: "Copia",
-      copied: "Copiato"
+      copied: "Copiato",
+      toFlashcards: "Trasforma in Flashcard",
+      generatingFlashcards: "Creazione Flashcard...",
+      flashcardsCreated: "flashcard salvate nella Libreria SM-2!"
     },
     cardStudy: {
       title: "Centro Studio Attivo",
@@ -907,7 +949,12 @@ export const translations = {
       csvImportError: "Nessuna riga valida Fronte/Retro trovata nel file CSV.",
       cardsImported: "carte importate dal CSV!",
       cardAdded: "Carta aggiunta al mazzo.",
-      cardUpdated: "Carta aggiornata."
+      cardUpdated: "Carta aggiornata.",
+      audioMode: "Modalità Audio",
+      listen: "Ascolta",
+      stopAudio: "Ferma",
+      swipeHint: "Scorri a sinistra = Ripeti • A destra = Buono • Tocca per girare",
+      ttsNotSupported: "La lettura vocale non è supportata su questo browser."
     },
     activeSession: {
       context: "Contesto (Orario)",
@@ -1135,7 +1182,22 @@ export const translations = {
       warning: "Attenzione: Le password nell'export sono in chiaro. L'importazione unirà i dati con l'account corrente.",
       dangerZone: "Zona Pericolo",
       resetData: "Ripristino Fabbrica",
-      resetConfirm: "Questo cancellerà permanentemente tutti i dati. Sei sicuro?"
+      resetConfirm: "Questo cancellerà permanentemente tutti i dati. Sei sicuro?",
+      cloudSyncTitle: "Sincronizzazione Multi-Dispositivo & Cloud",
+      localServerSync: "Server Locale (Wi-Fi)",
+      cloudSyncDesc: "MindFlow sincronizza automaticamente il tuo account e i dati di studio tra i dispositivi collegati a questo server. In alternativa, collega un progetto Supabase gratuito per la sincronizzazione Cloud 24/7 ovunque.",
+      lastSynced: "Ultima sincronizzazione",
+      syncNow: "Sincronizza Ora",
+      syncSuccess: "Dati sincronizzati tra i dispositivi!",
+      syncFailed: "Sincronizzazione fallita. Controlla il server o la connessione cloud.",
+      enableSupabase: "Configura Supabase Cloud (Opzionale)",
+      copySql: "Copia SQL Setup",
+      sqlCopied: "SQL di configurazione Supabase copiato negli appunti!",
+      testAndSave: "Testa e Salva Cloud Sync",
+      cloudConnected: "Supabase Cloud connesso e sincronizzato!",
+      cloudSaved: "Impostazioni cloud salvate.",
+      cloudDisabled: "Supabase Cloud disattivato (sync tramite server locale).",
+      cloudTestFailed: "Impossibile raggiungere la tabella Supabase. Verifica URL, Anon Key ed esegui l'SQL di setup."
     },
     sounds: {
       title: "Ambiente Focus",

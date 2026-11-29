@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode, useMemo, useRef } from 'react';
 import { dbService } from '../services/DatabaseService';
+import { syncService } from '../services/SyncService';
 import { useAuth } from './AuthContext';
 import { translations } from '../utils/translations';
 import { normalizeDate, addDaysToLocalDate } from '../utils/dateUtils';
@@ -188,6 +189,12 @@ interface StudyContextType {
   applySoundPreset: (presetSounds: Partial<Record<SoundType, number>>) => void;
   stopAudio: () => void;
 
+  // Multi-device & Cloud Sync
+  syncStatus: 'idle' | 'syncing' | 'synced' | 'error';
+  syncBackend: 'supabase' | 'local-server' | 'offline';
+  lastSyncedAt: number | null;
+  syncNow: () => Promise<boolean>;
+
   // Gamification
   getAllBadges: () => Badge[];
   triggerEasterEgg: (id: string) => void;
@@ -210,7 +217,7 @@ const StudyContext = createContext<StudyContextType | undefined>(undefined);
 const TimerContext = createContext<TimerContextType | undefined>(undefined);
 
 export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const { user, updateUserStats } = useAuth();
+  const { user, updateUserStats, refreshUserFromDb } = useAuth();
   
   // --- STATE ---
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -218,6 +225,13 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const [projects, setProjects] = useState<Project[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [decks, setDecks] = useState<FlashcardDeck[]>([]);
+
+  // --- SYNC STATE ---
+  const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
+  const [syncBackend, setSyncBackend] = useState<'supabase' | 'local-server' | 'offline'>('local-server');
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
+  const syncDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const settingsRef = useRef<AppSettings | null>(null);
   
   const [isFocusSessionActive, setIsFocusSessionActive] = useState<boolean>(() => {
       try {
@@ -618,6 +632,133 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       document.documentElement.setAttribute('data-accent', accent);
       try { localStorage.setItem('mindflow_accent', accent); } catch {}
   }, [settings.accentColor]);
+
+  useEffect(() => {
+      settingsRef.current = settings;
+  }, [settings]);
+
+  // --- MULTI-DEVICE & CLOUD SYNC ENGINE ---
+  const reloadLocalStateForUser = useCallback((userId: string) => {
+      setTasks(dbService.getTasks(userId));
+      setTests(dbService.getTests(userId));
+      setProjects(dbService.getProjects(userId));
+      setSessions(dbService.getSessions(userId));
+      setDecks(dbService.getFlashcardDecks(userId));
+      setChatSessions(dbService.getChatSessions(userId));
+      if (currentChatSessionIdRef.current) {
+          setCurrentChatHistory(dbService.getChatHistory(userId, currentChatSessionIdRef.current));
+      }
+      const savedSettings = localStorage.getItem(`settings_${userId}`);
+      if (savedSettings) {
+          try {
+              setSettings(prev => ({ ...prev, ...JSON.parse(savedSettings) }));
+          } catch {}
+      }
+      refreshUserFromDb();
+  }, [refreshUserFromDb]);
+
+  const syncNow = useCallback(async (): Promise<boolean> => {
+      if (!user) return false;
+      const userRec = dbService.getUserById(user.id);
+      if (!userRec) return false;
+
+      setSyncStatus('syncing');
+      try {
+          const backend = await syncService.getServerSyncBackend();
+          setSyncBackend(backend);
+
+          // 1. Check if another device pushed newer data first
+          const remote = await syncService.pullBundle(userRec.email, userRec.password);
+          const localTs = Number(localStorage.getItem(`mindflow_sync_ts_${user.id}`) || '0');
+
+          if (remote && remote.updatedAt > localTs) {
+              dbService.importUserBundle(remote);
+              localStorage.setItem(`mindflow_sync_ts_${user.id}`, String(remote.updatedAt));
+              reloadLocalStateForUser(user.id);
+              setLastSyncedAt(remote.updatedAt);
+              setSyncStatus('synced');
+              return true;
+          }
+
+          // 2. Push local state to server / Supabase
+          const bundle = dbService.exportUserBundle(user.id, settingsRef.current || undefined);
+          if (!bundle) {
+              setSyncStatus('idle');
+              return false;
+          }
+          const res = await syncService.pushBundle(bundle);
+          setSyncBackend(res.target);
+          if (res.ok) {
+              localStorage.setItem(`mindflow_sync_ts_${user.id}`, String(bundle.updatedAt));
+              setLastSyncedAt(bundle.updatedAt);
+              setSyncStatus('synced');
+              return true;
+          }
+          setSyncStatus('error');
+          return false;
+      } catch {
+          setSyncStatus('error');
+          return false;
+      }
+  }, [user, reloadLocalStateForUser]);
+
+  // Initial sync on login + debounced auto-push on local DB changes + auto-pull on window focus
+  useEffect(() => {
+      if (!user) return;
+
+      // Immediately ensure Mac/Phone syncs on boot
+      syncNow();
+
+      const unsubscribe = dbService.onChange(() => {
+          if (syncDebounceRef.current) clearTimeout(syncDebounceRef.current);
+          syncDebounceRef.current = setTimeout(async () => {
+              const bundle = dbService.exportUserBundle(user.id, settingsRef.current || undefined);
+              if (!bundle) return;
+              setSyncStatus('syncing');
+              const res = await syncService.pushBundle(bundle);
+              setSyncBackend(res.target);
+              if (res.ok) {
+                  localStorage.setItem(`mindflow_sync_ts_${user.id}`, String(bundle.updatedAt));
+                  setLastSyncedAt(bundle.updatedAt);
+                  setSyncStatus('synced');
+              } else {
+                  setSyncStatus('error');
+              }
+          }, 1200);
+      });
+
+      const handleFocusPull = () => {
+          if (document.visibilityState === 'visible') {
+              syncNow();
+          }
+      };
+
+      window.addEventListener('focus', handleFocusPull);
+      document.addEventListener('visibilitychange', handleFocusPull);
+
+      return () => {
+          unsubscribe();
+          if (syncDebounceRef.current) clearTimeout(syncDebounceRef.current);
+          window.removeEventListener('focus', handleFocusPull);
+          document.removeEventListener('visibilitychange', handleFocusPull);
+      };
+  }, [user, syncNow]);
+
+  // --- BROWSER TAB TITLE MINI-NOTIFICATION FOR GLOBAL TIMER ---
+  useEffect(() => {
+      if (!timer.isActive) {
+          document.title = 'MindFlow';
+          return;
+      }
+      const mins = Math.floor(timer.timeLeft / 60);
+      const secs = timer.timeLeft % 60;
+      const formatted = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+      const prefix = timer.mode === 'focus' ? '⏱' : '☕';
+      document.title = `${prefix} ${formatted} · MindFlow`;
+      return () => {
+          document.title = 'MindFlow';
+      };
+  }, [timer.isActive, timer.timeLeft, timer.mode]);
 
   // Sync Chat History
   useEffect(() => {
@@ -1339,11 +1480,13 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       activeSounds, isMixMode, setIsMixMode, soundVolume, setSoundVolume, soundLoading, soundError,
       soundTimerDuration, soundTimeLeft, setSoundTimerDuration,
       playSound, toggleSound, setLayerVolume, applySoundPreset, stopAudio,
+      syncStatus, syncBackend, lastSyncedAt, syncNow,
       getAllBadges, triggerEasterEgg, markBrainstormUsed,
       t
   }), [
       tasks, tests, projects, sessions, decks, isFocusSessionActive, stats, chatSessions, currentChatSessionId, currentChatHistory, settings, isSettingsOpen, drafts, 
       isSoundMenuOpen, currentSound, isSoundPlaying, activeSounds, isMixMode, soundVolume, soundLoading, soundError, soundTimerDuration, soundTimeLeft,
+      syncStatus, syncBackend, lastSyncedAt, syncNow,
       user, settings.language,
       addTasks, addTask, updateTaskTitle, updateTaskPriority, updateTaskDate, toggleTaskComplete, deleteTask, clearCompletedTasks, batchUpdateTasks, reorderTasks,
       addTests, addTest, updateTest, deleteTest,

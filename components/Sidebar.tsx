@@ -78,7 +78,7 @@ const Sidebar: React.FC<SidebarProps> = ({ isCollapsed = false }) => {
   };
 
   return (
-    <div className={`h-screen w-20 md:w-64 bg-[var(--bg-main)] text-[var(--text-muted)] flex flex-col fixed left-0 top-0 border-r border-[var(--border)] z-40 font-sans transition-all duration-300 ${
+    <div className={`hidden md:flex h-screen w-64 bg-[var(--bg-main)] text-[var(--text-muted)] flex-col fixed left-0 top-0 border-r border-[var(--border)] z-40 font-sans transition-all duration-300 ${
       isCollapsed ? '-translate-x-full opacity-0 pointer-events-none' : 'translate-x-0 opacity-100'
     }`}>
       {/* Minimal Logo Area */}

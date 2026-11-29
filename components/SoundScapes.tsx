@@ -67,10 +67,10 @@ export default function SoundScapes() {
     <div
       className={`fixed z-[75] w-80 max-w-[calc(100vw-2rem)] transition-all duration-300 ${
         isStandaloneSession
-          ? 'bottom-6 left-6'
+          ? 'bottom-6 left-4 md:left-6'
           : isFocusSessionActive
-          ? 'top-20 right-6'
-          : 'bottom-6 left-6 md:left-68'
+          ? 'top-20 right-4 md:right-6'
+          : 'bottom-20 md:bottom-6 left-4 md:left-68'
       } ${
         isSoundMenuOpen
           ? 'opacity-100 translate-y-0 scale-100'

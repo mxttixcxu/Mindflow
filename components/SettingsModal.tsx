@@ -3,12 +3,13 @@ import { useStudy } from '../context/StudyContext';
 import { useAuth } from '../context/AuthContext';
 import { useUI } from '../context/UIContext';
 import { dbService } from '../services/DatabaseService';
+import { getCloudConfig, saveCloudConfig, syncService, SUPABASE_SETUP_SQL } from '../services/SyncService';
 import { playTimerChime } from '../utils/soundConfig';
 import { ACCENT_LIST, ACCENT_PALETTES } from '../utils/themeConfig';
-import { X, Moon, Sun, Timer, Minus, Plus, Check, Database, ChevronRight, User as UserIcon, Upload, Bell, Trash2, HardDrive, Zap, Volume2, Palette } from 'lucide-react';
+import { X, Moon, Sun, Timer, Minus, Plus, Check, Database, ChevronRight, User as UserIcon, Upload, Bell, Trash2, HardDrive, Zap, Volume2, Palette, Cloud, RefreshCw, Copy } from 'lucide-react';
 
 const SettingsModal = () => {
-  const { isSettingsOpen, setIsSettingsOpen, settings, updateSettings, t, importDatabase, compressDatabase, getStorageUsage } = useStudy();
+  const { isSettingsOpen, setIsSettingsOpen, settings, updateSettings, t, importDatabase, compressDatabase, getStorageUsage, syncStatus, syncBackend, lastSyncedAt, syncNow } = useStudy();
   const { user, updateUserAvatar, updateUserName, updateUserStats } = useAuth();
   const { showToast, confirmDialog } = useUI(); 
   const [exportStatus, setExportStatus] = useState<'idle' | 'success'>('idle');
@@ -16,6 +17,11 @@ const SettingsModal = () => {
   const [nameSaved, setNameSaved] = useState(false);
   const [displayName, setDisplayName] = useState(user?.name || '');
   const [storageUsed, setStorageUsed] = useState(0);
+  const [showSupabaseForm, setShowSupabaseForm] = useState(false);
+  const [sbUrl, setSbUrl] = useState(() => getCloudConfig().url);
+  const [sbKey, setSbKey] = useState(() => getCloudConfig().anonKey);
+  const [sbEnabled, setSbEnabled] = useState(() => getCloudConfig().enabled);
+  const [testingCloud, setTestingCloud] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -122,6 +128,38 @@ const SettingsModal = () => {
       };
       reader.readAsText(file);
       e.target.value = '';
+  };
+
+  const handleSaveSupabase = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!sbEnabled) {
+          saveCloudConfig({ url: sbUrl, anonKey: sbKey, enabled: false });
+          showToast(t('settings.cloudDisabled'), 'info');
+          return;
+      }
+      setTestingCloud(true);
+      const test = await syncService.testSupabaseConnection(sbUrl, sbKey);
+      setTestingCloud(false);
+      if (!test.ok) {
+          showToast(`${t('settings.cloudTestFailed')}: ${test.error}`, 'error');
+          return;
+      }
+      saveCloudConfig({ url: sbUrl, anonKey: sbKey, enabled: true });
+      const ok = await syncNow();
+      showToast(ok ? t('settings.cloudConnected') : t('settings.cloudSaved'), 'success');
+  };
+
+  const handleCopySql = () => {
+      if (navigator.clipboard) {
+          navigator.clipboard.writeText(SUPABASE_SETUP_SQL).then(() => {
+              showToast(t('settings.sqlCopied'), 'success');
+          }).catch(() => {});
+      }
+  };
+
+  const handleManualSync = async () => {
+      const ok = await syncNow();
+      showToast(ok ? t('settings.syncSuccess') : t('settings.syncFailed'), ok ? 'success' : 'error');
   };
 
   const adjustTime = (key: 'focusDuration' | 'shortBreakDuration' | 'longBreakDuration', amount: number) => {
@@ -304,6 +342,96 @@ const SettingsModal = () => {
             </div>
           </div>
           
+           {/* Multi-Device & Cloud Sync (Local Server + Optional Supabase) */}
+           <div className="bg-[var(--bg-input)] p-4 rounded-2xl border border-[var(--border)] space-y-3">
+             <div className="flex items-center justify-between">
+               <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                 <Cloud size={14} className="text-violet-500" />
+                 {t('settings.cloudSyncTitle')}
+               </div>
+               <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
+                 syncStatus === 'synced'
+                   ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                   : syncStatus === 'error'
+                   ? 'bg-rose-500/10 text-rose-400 border-rose-500/20'
+                   : 'bg-violet-500/10 text-violet-400 border-violet-500/20'
+               }`}>
+                 {syncBackend === 'supabase' ? 'Supabase Cloud' : syncBackend === 'local-server' ? t('settings.localServerSync') : 'Offline'}
+               </span>
+             </div>
+
+             <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+               {t('settings.cloudSyncDesc')}
+               {lastSyncedAt && (
+                 <span className="block font-mono text-[10px] mt-1 text-[var(--text-main)]/70">
+                   {t('settings.lastSynced')}: {new Date(lastSyncedAt).toLocaleTimeString()}
+                 </span>
+               )}
+             </p>
+
+             <div className="flex gap-2">
+               <button
+                 onClick={handleManualSync}
+                 disabled={syncStatus === 'syncing'}
+                 className="flex-1 py-2 px-3 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+               >
+                 <RefreshCw size={13} className={syncStatus === 'syncing' ? 'animate-spin' : ''} />
+                 {t('settings.syncNow')}
+               </button>
+               <button
+                 onClick={() => setShowSupabaseForm(!showSupabaseForm)}
+                 className="py-2 px-3 rounded-xl bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-xs font-bold text-[var(--text-main)] transition-colors"
+               >
+                 Supabase
+               </button>
+             </div>
+
+             {showSupabaseForm && (
+               <form onSubmit={handleSaveSupabase} className="pt-3 border-t border-[var(--border)] space-y-2.5 animate-fade-in">
+                 <div className="flex items-center justify-between">
+                   <span className="text-xs font-medium text-[var(--text-main)]">{t('settings.enableSupabase')}</span>
+                   <button
+                     type="button"
+                     onClick={() => setSbEnabled(!sbEnabled)}
+                     className={`w-10 h-5 rounded-full transition-colors relative border ${sbEnabled ? 'bg-emerald-500 border-emerald-600' : 'bg-[var(--bg-main)] border-[var(--border)]'}`}
+                   >
+                     <div className={`absolute top-0.5 left-0.5 w-3.5 h-3.5 rounded-full bg-white transition-transform ${sbEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
+                   </button>
+                 </div>
+                 <input
+                   type="url"
+                   value={sbUrl}
+                   onChange={e => setSbUrl(e.target.value)}
+                   placeholder="https://xxxxx.supabase.co"
+                   className="w-full bg-[var(--bg-main)] border border-[var(--border)] rounded-xl px-3 py-2 text-xs font-mono text-[var(--text-main)] focus:border-violet-500 outline-none"
+                 />
+                 <input
+                   type="password"
+                   value={sbKey}
+                   onChange={e => setSbKey(e.target.value)}
+                   placeholder="Supabase Anon Public Key"
+                   className="w-full bg-[var(--bg-main)] border border-[var(--border)] rounded-xl px-3 py-2 text-xs font-mono text-[var(--text-main)] focus:border-violet-500 outline-none"
+                 />
+                 <div className="flex gap-2">
+                   <button
+                     type="button"
+                     onClick={handleCopySql}
+                     className="px-3 py-2 rounded-xl bg-[var(--bg-main)] border border-[var(--border)] text-[11px] font-bold text-[var(--text-muted)] hover:text-[var(--text-main)] flex items-center gap-1"
+                   >
+                     <Copy size={12} /> {t('settings.copySql')}
+                   </button>
+                   <button
+                     type="submit"
+                     disabled={testingCloud}
+                     className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-colors"
+                   >
+                     {testingCloud ? '...' : t('settings.testAndSave')}
+                   </button>
+                 </div>
+               </form>
+             )}
+           </div>
+
            <div className="space-y-3">
              <h3 className="text-xs font-bold text-[var(--text-muted)] uppercase tracking-wider mb-2 px-1">{t('settings.backupRestore')}</h3>
              <button onClick={handleExport} className="w-full p-4 rounded-2xl hover:bg-[var(--bg-input)] border border-transparent hover:border-[var(--border)] transition-all flex items-center justify-between text-[var(--text-main)] group bg-[var(--bg-card)] shadow-sm">

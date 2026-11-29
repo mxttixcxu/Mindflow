@@ -67,7 +67,7 @@ const GlobalTimer = () => {
   };
 
   return (
-    <div className={`fixed bottom-6 right-6 z-[60] w-64 bg-[var(--bg-card)] border rounded-2xl animate-scale-in overflow-hidden transition-all duration-300 backdrop-blur-xl ${currentTheme.border} ${timer.isActive ? currentTheme.glow : 'shadow-lg'}`}>
+    <div className={`fixed bottom-20 md:bottom-6 right-4 md:right-6 z-[60] w-64 bg-[var(--bg-card)] border rounded-2xl animate-scale-in overflow-hidden transition-all duration-300 backdrop-blur-xl ${currentTheme.border} ${timer.isActive ? currentTheme.glow : 'shadow-lg'}`}>
       
       {/* Header */}
       <div className="flex justify-between items-center px-4 pt-3 pb-1">
