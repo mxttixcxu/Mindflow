@@ -339,38 +339,274 @@ ${input}`;
     }
   });
 
-  // 2. Flashcards generation (adaptive full coverage)
-  app.post('/api/gemini/flashcards', async (req: Request, res: Response) => {
-    try {
-      const { files = [], language = 'en', topicOrNotes = '' } = req.body || {};
-      const lang = language === 'it' ? 'ITALIANO' : 'ENGLISH';
-      const topicFocus = topicOrNotes?.trim()
-        ? `\n--- SPECIFIC TOPIC / STUDY NOTES PROVIDED ---\n${topicOrNotes.trim()}\n`
+  // --- FLASHCARDS ENGINE HELPERS (2-STAGE EXHAUSTIVE PIPELINE) ---
+
+  type FlashcardItem = { front: string; back: string };
+  type FlashcardCoverageDepth = 'standard' | 'complete' | 'exhaustive';
+  type FlashcardSectionPlan = {
+    title: string;
+    pageOrLocationHint?: string;
+    concepts: string[];
+  };
+  type FlashcardProgressEvent = {
+    phase: 'analyzing' | 'mapped' | 'generating';
+    completedBatches: number;
+    totalBatches: number;
+    totalConcepts: number;
+    currentSection?: string;
+    cardsCount: number;
+    sections?: string[];
+  };
+
+  function parseFlashcardArray(rawText: string): FlashcardItem[] {
+    const sanitize = (arr: any[]): FlashcardItem[] =>
+      arr
+        .filter((item) => item && typeof item.front === 'string' && typeof item.back === 'string')
+        .map((item) => ({ front: item.front.trim(), back: item.back.trim() }))
+        .filter((item) => item.front.length > 0 && item.back.length > 0);
+
+    const parsed = parseJSON(rawText);
+    if (Array.isArray(parsed)) {
+      return sanitize(parsed);
+    }
+
+    // Resilient recovery if a massive JSON array was truncated mid-object
+    const recovered: FlashcardItem[] = [];
+    let inString = false;
+    let escaped = false;
+    let depth = 0;
+    let objStart = -1;
+
+    for (let i = 0; i < rawText.length; i++) {
+      const ch = rawText[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+        continue;
+      }
+      if (ch === '{') {
+        if (depth === 0) objStart = i;
+        depth++;
+      } else if (ch === '}') {
+        depth--;
+        if (depth === 0 && objStart !== -1) {
+          const slice = rawText.slice(objStart, i + 1);
+          objStart = -1;
+          try {
+            const obj = JSON.parse(slice);
+            if (obj && typeof obj.front === 'string' && typeof obj.back === 'string') {
+              const front = obj.front.trim();
+              const back = obj.back.trim();
+              if (front && back) recovered.push({ front, back });
+            }
+          } catch {
+            // Skip malformed fragment
+          }
+        }
+      }
+    }
+    return recovered;
+  }
+
+  function normalizeFrontKey(text: string): string {
+    return text
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+  }
+
+  function deduplicateFlashcards(cards: FlashcardItem[], existingFronts: string[] = []): FlashcardItem[] {
+    const seen = new Set<string>(existingFronts.map(normalizeFrontKey).filter(Boolean));
+    const unique: FlashcardItem[] = [];
+    for (const card of cards) {
+      const key = normalizeFrontKey(card.front);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      unique.push(card);
+    }
+    return unique;
+  }
+
+  async function generateContentWithBackoff(params: {
+    contents: any;
+    config?: Record<string, any>;
+    preferHighReasoning?: boolean;
+  }) {
+    const delays = [2000, 4500];
+    for (let attempt = 0; attempt <= delays.length; attempt++) {
+      try {
+        return await generateFastContent(params);
+      } catch (err: any) {
+        const status = err?.status;
+        const msg = String(err?.message || '').toLowerCase();
+        const isTransient = status === 429 || status === 503 || msg.includes('429') || msg.includes('quota') || msg.includes('overloaded');
+        if (!isTransient || attempt === delays.length) {
+          throw err;
+        }
+        await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+      }
+    }
+    throw new Error('AI request failed after retries.');
+  }
+
+  function groupSectionsIntoBatches(
+    rawSections: FlashcardSectionPlan[],
+    depth: FlashcardCoverageDepth
+  ): FlashcardSectionPlan[] {
+    const maxConceptsPerBatch = depth === 'exhaustive' ? 16 : 20;
+    const mergeThreshold = depth === 'exhaustive' ? 12 : 16;
+    const maxBatches = depth === 'exhaustive' ? 12 : 6;
+
+    // 1. Clean sections and split overly dense sections so no batch skips subtopics
+    const splitSections: FlashcardSectionPlan[] = [];
+    for (const sec of rawSections) {
+      const title = String(sec?.title || '').trim();
+      const hint = typeof sec?.pageOrLocationHint === 'string' ? sec.pageOrLocationHint.trim() : '';
+      const concepts = Array.isArray(sec?.concepts)
+        ? sec.concepts.map((c) => String(c || '').trim()).filter(Boolean)
+        : [];
+      if (!title && concepts.length === 0) continue;
+
+      if (concepts.length <= maxConceptsPerBatch) {
+        splitSections.push({ title: title || 'Section', pageOrLocationHint: hint || undefined, concepts });
+      } else {
+        const totalParts = Math.ceil(concepts.length / maxConceptsPerBatch);
+        for (let part = 0; part < totalParts; part++) {
+          const slice = concepts.slice(part * maxConceptsPerBatch, (part + 1) * maxConceptsPerBatch);
+          splitSections.push({
+            title: `${title || 'Section'} (${part + 1}/${totalParts})`,
+            pageOrLocationHint: hint || undefined,
+            concepts: slice,
+          });
+        }
+      }
+    }
+
+    if (splitSections.length === 0) return [];
+
+    // 2. Merge very small adjacent sections so API calls stay balanced
+    const merged: FlashcardSectionPlan[] = [];
+    for (const sec of splitSections) {
+      const prev = merged[merged.length - 1];
+      if (
+        prev &&
+        prev.concepts.length + sec.concepts.length <= mergeThreshold &&
+        prev.concepts.length < mergeThreshold
+      ) {
+        prev.title = `${prev.title} & ${sec.title}`;
+        if (sec.pageOrLocationHint) {
+          prev.pageOrLocationHint = prev.pageOrLocationHint
+            ? `${prev.pageOrLocationHint}; ${sec.pageOrLocationHint}`
+            : sec.pageOrLocationHint;
+        }
+        prev.concepts.push(...sec.concepts);
+      } else {
+        merged.push({
+          title: sec.title,
+          pageOrLocationHint: sec.pageOrLocationHint,
+          concepts: [...sec.concepts],
+        });
+      }
+    }
+
+    // 3. If still above maxBatches, compact adjacent batches evenly without dropping ANY concept
+    while (merged.length > maxBatches) {
+      let minIdx = 0;
+      let minSum = Infinity;
+      for (let i = 0; i < merged.length - 1; i++) {
+        const sum = merged[i].concepts.length + merged[i + 1].concepts.length;
+        if (sum < minSum) {
+          minSum = sum;
+          minIdx = i;
+        }
+      }
+      const a = merged[minIdx];
+      const b = merged[minIdx + 1];
+      merged.splice(minIdx, 2, {
+        title: `${a.title} + ${b.title}`,
+        pageOrLocationHint: [a.pageOrLocationHint, b.pageOrLocationHint].filter(Boolean).join('; ') || undefined,
+        concepts: [...a.concepts, ...b.concepts],
+      });
+    }
+
+    return merged;
+  }
+
+  async function runFlashcardsPipeline(params: {
+    files: any[];
+    language: string;
+    topicOrNotes: string;
+    coverageDepth?: string;
+    existingFronts?: string[];
+    onProgress?: (ev: FlashcardProgressEvent) => void;
+  }): Promise<{
+    cards: FlashcardItem[];
+    meta: { sectionsCount: number; conceptsCount: number; depth: FlashcardCoverageDepth };
+  }> {
+    const { files = [], language = 'en', topicOrNotes = '', existingFronts = [], onProgress } = params;
+    const lang = language === 'it' ? 'ITALIANO' : 'ENGLISH';
+    const rawDepth = params.coverageDepth;
+    const depth: FlashcardCoverageDepth =
+      rawDepth === 'standard' || rawDepth === 'complete' || rawDepth === 'exhaustive'
+        ? rawDepth
+        : 'exhaustive';
+
+    const fileParts = Array.isArray(files)
+      ? files.map((f: any) => getFilePart(f.base64, f.mimeType))
+      : [];
+
+    const topicFocus = topicOrNotes?.trim()
+      ? `\n--- SPECIFIC TOPIC / STUDY NOTES PROVIDED ---\n${topicOrNotes.trim()}\n`
+      : '';
+
+    const cleanExistingFronts = Array.isArray(existingFronts)
+      ? existingFronts.map((f) => String(f || '').trim()).filter(Boolean)
+      : [];
+
+    const existingBlock =
+      cleanExistingFronts.length > 0
+        ? `\n--- EXISTING FLASHCARDS ALREADY IN THIS DECK (DO NOT REPEAT THESE) ---\n${cleanExistingFronts
+            .slice(0, 260)
+            .map((q, idx) => `${idx + 1}. ${q}`)
+            .join('\n')}\n`
         : '';
 
-      const basePrompt = `You are a world-class academic tutor and master educator.
-Conduct an exhaustive, deep conceptual analysis of all the provided study material, notes, and topics.
-Generate comprehensive, high-yield active recall flashcards.
+    // FAST SINGLE-PASS MODE ('standard')
+    if (depth === 'standard') {
+      onProgress?.({
+        phase: 'generating',
+        completedBatches: 0,
+        totalBatches: 1,
+        totalConcepts: 0,
+        currentSection: language === 'it' ? 'Concetti chiave principali' : 'Key high-yield concepts',
+        cardsCount: 0,
+      });
+
+      const standardPrompt = `You are a world-class academic tutor and master educator.
+Analyze all the provided study material, notes, and topics and generate high-yield active recall flashcards covering all primary concepts.
 Language: ${lang}.
-${topicFocus}
-CRITICAL RULES ON QUANTITY & COMPLETE CONCEPTUAL COVERAGE:
-1. STRICTLY NO FIXED OR ARBITRARY LIMIT (NEVER CAP AT 20 OR ANY FIXED COUNT):
-   - You MUST NOT limit yourself to a fixed number like 10, 15, or 20 cards.
-   - Generate ALL the flashcards strictly necessary to exhaustively cover EVERY distinct concept, definition, theorem, mechanism, formula, distinction, and nuance present in this topic/material.
-   - The quantity must naturally reflect the actual breadth and depth of the subject matter.
-2. ZERO REDUNDANCY, HIGH INTELLECTUAL DENSITY:
-   - Every card must test a distinct, high-yield concept.
-3. CARDS STRUCTURE:
-   - "front": Clear, thought-provoking prompt, conceptual question, or practical scenario requiring active recall.
-   - "back": Rigorous, accurate, clear explanation with concise bullet points or step-by-step logic where helpful.`;
+${topicFocus}${existingBlock}
+RULES:
+1. Cover every core concept, key definition, primary formula, and main distinction clearly without arbitrary low caps.
+2. Atomic Active Recall: test ONE specific concept per card. Keep each "front" self-contained so it makes full sense when shuffled in spaced repetition.
+3. Use LaTeX ($...$ / $$...$$) for mathematical or scientific formulas when applicable, and concise structured explanations in "back".`;
 
-      const fileParts = Array.isArray(files)
-        ? files.map((f: any) => getFilePart(f.base64, f.mimeType))
-        : [];
-
-      const response = await generateFastContent({
-        contents: [{ role: 'user', parts: [...fileParts, { text: basePrompt }] }],
+      const response = await generateContentWithBackoff({
+        contents: [{ role: 'user', parts: [...fileParts, { text: standardPrompt }] }],
+        preferHighReasoning: true,
         config: {
+          maxOutputTokens: 32768,
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.ARRAY,
@@ -386,11 +622,301 @@ CRITICAL RULES ON QUANTITY & COMPLETE CONCEPTUAL COVERAGE:
         },
       });
 
-      const result = parseJSON(response.text || '[]');
-      res.json(Array.isArray(result) ? result : []);
+      const cards = deduplicateFlashcards(parseFlashcardArray(response.text || '[]'), cleanExistingFronts);
+      onProgress?.({
+        phase: 'generating',
+        completedBatches: 1,
+        totalBatches: 1,
+        totalConcepts: cards.length,
+        cardsCount: cards.length,
+      });
+      return { cards, meta: { sectionsCount: 1, conceptsCount: cards.length, depth } };
+    }
+
+    // 2-STAGE EXHAUSTIVE / COMPLETE PIPELINE
+    onProgress?.({
+      phase: 'analyzing',
+      completedBatches: 0,
+      totalBatches: 0,
+      totalConcepts: 0,
+      cardsCount: 0,
+    });
+
+    const granularityDirective =
+      depth === 'exhaustive'
+        ? `MAXIMUM EXHAUSTIVENESS MODE (100% DOCUMENT COVERAGE):
+- Scan EVERY SINGLE PAGE, slide, paragraph, table, diagram/figure, formula, theorem, proof step, classification list, exception, edge case, numerical constant, named example, and footnote from the very beginning to the very end.
+- Decompose the entire document into fine-grained sequential study sections (roughly every major subheading or every 2–5 pages of dense content).
+- Inside each section's "concepts" array, enumerate EVERY SINGLE atomic testable fact/concept/formula/definition/comparison/mechanism/exception that a strict university professor could ask in an oral or written exam. Do NOT summarize or collapse multiple sub-concepts into one vague bullet!
+- For a rich multi-page PDF, it is normal and expected to list 50–150+ granular atomic concepts across 4–12 sections.`
+        : `COMPLETE COVERAGE MODE:
+- Scan the entire document from beginning to end without skipping middle or final pages.
+- Decompose the material into clear sequential thematic sections.
+- Inside each section's "concepts" array, list every important concept, definition, formula, theorem, mechanism, comparison, and notable exception needed for solid exam preparation.`;
+
+    const gapDirective =
+      cleanExistingFronts.length > 0
+        ? `\nGAP-FILLING MODE ACTIVE:
+The user already has flashcards covering the questions listed under EXISTING FLASHCARDS below.
+Extract ONLY the concepts, subtopics, formulas, edge cases, examples, tables, and subtle nuances from the document that are NOT ALREADY covered by those existing flashcards. Skip anything already adequately tested.`
+        : '';
+
+    const outlinePrompt = `You are a meticulous university curriculum architect performing Stage 1 (Exhaustive Syllabus Mapping) of flashcard generation.
+Output Language for section titles and concept labels: ${lang}.
+${topicFocus}${gapDirective}${existingBlock}
+${granularityDirective}
+
+Return strictly valid JSON matching the schema with an ordered list of sections covering the ENTIRE material from start to finish.`;
+
+    let plannedSections: FlashcardSectionPlan[] = [];
+    try {
+      const outlineRes = await generateContentWithBackoff({
+        contents: [{ role: 'user', parts: [...fileParts, { text: outlinePrompt }] }],
+        preferHighReasoning: true,
+        config: {
+          maxOutputTokens: 32768,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              sections: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    title: { type: Type.STRING },
+                    pageOrLocationHint: { type: Type.STRING },
+                    concepts: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                  },
+                  required: ['title', 'concepts'],
+                },
+              },
+            },
+            required: ['sections'],
+          },
+        },
+      });
+
+      const outlineParsed = parseJSON(outlineRes.text || '{}');
+      if (outlineParsed && Array.isArray(outlineParsed.sections)) {
+        plannedSections = outlineParsed.sections;
+      }
+    } catch (outlineErr) {
+      console.warn('[Flashcards Stage 1 Warning] Outline extraction failed, using fallback single full-doc pass:', outlineErr);
+    }
+
+    const batches = groupSectionsIntoBatches(plannedSections, depth);
+
+    // Fallback if document was tiny or outline returned empty
+    if (batches.length === 0) {
+      if (cleanExistingFronts.length > 0) {
+        // Might mean everything is already covered, still do 1 targeted gap check pass
+        batches.push({
+          title: language === 'it' ? 'Approfondimento dettagli mancanti' : 'Remaining uncovered details',
+          concepts: [
+            language === 'it'
+              ? 'Ogni concetto, formula, eccezione, esempio o definizione non ancora coperta dalle carte esistenti'
+              : 'Every concept, formula, exception, example, or definition not yet covered by existing cards',
+          ],
+        });
+      } else {
+        batches.push({
+          title: topicOrNotes?.trim() || (language === 'it' ? 'Intero documento' : 'Full document'),
+          concepts: [
+            language === 'it'
+              ? 'Copertura completa ed esaustiva di tutte le definizioni, teoremi, formule, meccanismi, classificazioni ed eccezioni del materiale'
+              : 'Complete exhaustive coverage of every definition, theorem, formula, mechanism, classification, and exception in the material',
+          ],
+        });
+      }
+    }
+
+    const totalConcepts = batches.reduce((acc, b) => acc + b.concepts.length, 0);
+    onProgress?.({
+      phase: 'mapped',
+      completedBatches: 0,
+      totalBatches: batches.length,
+      totalConcepts,
+      sections: batches.map((b) => b.title),
+      cardsCount: 0,
+    });
+
+    // STAGE 2: Focused per-section generation with controlled concurrency (= 2)
+    // Keeping [...fileParts] first leverages Gemini 4 Hydrogen implicit context caching!
+    const batchResults: FlashcardItem[][] = new Array(batches.length).fill(null).map(() => []);
+    let completedBatches = 0;
+    let runningCardTotal = 0;
+    let nextBatchIndex = 0;
+
+    const runWorker = async () => {
+      while (true) {
+        const idx = nextBatchIndex++;
+        if (idx >= batches.length) break;
+
+        const batch = batches[idx];
+        const checklist = batch.concepts.map((c, cIdx) => `${cIdx + 1}. ${c}`).join('\n');
+        const locationNote = batch.pageOrLocationHint ? ` (${batch.pageOrLocationHint})` : '';
+
+        const sectionPrompt = `You are a world-class university tutor generating EXHAUSTIVE active-recall flashcards for ONE SPECIFIC SECTION of the attached study material.
+Language: ${lang}.
+${topicFocus}
+TARGET SECTION (${idx + 1} of ${batches.length}): "${batch.title}"${locationNote}
+
+MANDATORY CONCEPT CHECKLIST FOR THIS SECTION (${batch.concepts.length} items):
+${checklist}
+${existingBlock}
+STRICT EXHAUSTIVENESS & QUALITY RULES:
+1. 100% CHECKLIST COVERAGE (ZERO OMISSIONS):
+   - You MUST generate AT LEAST ONE dedicated flashcard for EVERY SINGLE numbered item in the checklist above.
+   - If a checklist item contains multiple facets (e.g., a theorem's statement + its hypotheses + its proof/consequence, OR a formula + meaning of variables + applicability conditions, OR a multi-category taxonomy/comparison), split it into MULTIPLE separate atomic flashcards so nothing is crammed or lost.
+   - If while reading this section of the attached material you notice ANY additional definition, formula, edge case, constant, table value, exception, or exam-worthy detail not listed above, generate cards for those too!
+   - DO NOT summarize, abbreviate, or stop early at 10–15 cards. Produce as many cards as truly needed for complete mastery of this section.
+2. ONE ATOMIC CONCEPT PER CARD:
+   - Never merge 3–4 unrelated definitions into a single wall-of-text flashcard.
+   - Every "front" must be a sharp, unambiguous, self-contained question (include the topic/theorem/model name so it makes complete sense when shuffled in spaced repetition).
+3. CLEAR, RIGOROUS "back":
+   - Accurate, complete explanation grounded in the provided material.
+   - Use LaTeX ($...$ or $$...$$) for mathematical/scientific formulas and concise bullet points or bold keywords when helpful.
+4. STAY SCOPED TO THIS SECTION:
+   - Focus strictly on "${batch.title}" so you do not duplicate sections handled by other batches.`;
+
+        try {
+          const response = await generateContentWithBackoff({
+            contents: [{ role: 'user', parts: [...fileParts, { text: sectionPrompt }] }],
+            preferHighReasoning: true,
+            config: {
+              maxOutputTokens: 65536,
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    front: { type: Type.STRING },
+                    back: { type: Type.STRING },
+                  },
+                  required: ['front', 'back'],
+                },
+              },
+            },
+          });
+
+          const parsedCards = parseFlashcardArray(response.text || '[]');
+          batchResults[idx] = parsedCards;
+          runningCardTotal += parsedCards.length;
+        } catch (batchErr) {
+          console.error(`[Flashcards Stage 2 Error] Batch ${idx + 1}/${batches.length} ("${batch.title}") failed:`, batchErr);
+          // If only 1 batch total, propagate the error to the user; otherwise continue collecting remaining sections
+          if (batches.length === 1) {
+            throw batchErr;
+          }
+        } finally {
+          completedBatches++;
+          onProgress?.({
+            phase: 'generating',
+            completedBatches,
+            totalBatches: batches.length,
+            totalConcepts,
+            currentSection: batch.title,
+            cardsCount: runningCardTotal,
+          });
+        }
+      }
+    };
+
+    const concurrency = Math.min(2, batches.length);
+    await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
+
+    const allInOrder = batchResults.flat();
+    const dedupedCards = deduplicateFlashcards(allInOrder, cleanExistingFronts);
+
+    return {
+      cards: dedupedCards,
+      meta: {
+        sectionsCount: batches.length,
+        conceptsCount: totalConcepts,
+        depth,
+      },
+    };
+  }
+
+  // 2a. Flashcards generation (JSON endpoint - backward compatible)
+  app.post('/api/gemini/flashcards', async (req: Request, res: Response) => {
+    try {
+      const {
+        files = [],
+        language = 'en',
+        topicOrNotes = '',
+        coverageDepth,
+        existingFronts = [],
+      } = req.body || {};
+
+      const { cards } = await runFlashcardsPipeline({
+        files,
+        language,
+        topicOrNotes,
+        coverageDepth,
+        existingFronts,
+      });
+
+      res.json(cards);
     } catch (err: any) {
       const mapped = mapApiError(err);
       res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  // 2b. Flashcards generation with live SSE progress (prevents proxy timeouts on large PDFs)
+  app.post('/api/gemini/flashcards/stream', async (req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const keepalive = setInterval(() => {
+      try {
+        res.write(': keepalive\n\n');
+      } catch {
+        // Ignore write after close
+      }
+    }, 15000);
+
+    try {
+      const {
+        files = [],
+        language = 'en',
+        topicOrNotes = '',
+        coverageDepth,
+        existingFronts = [],
+      } = req.body || {};
+
+      const { cards, meta } = await runFlashcardsPipeline({
+        files,
+        language,
+        topicOrNotes,
+        coverageDepth,
+        existingFronts,
+        onProgress: (progress) => {
+          try {
+            res.write(`data: ${JSON.stringify({ type: 'progress', ...progress })}\n\n`);
+          } catch {
+            // Ignore write after close
+          }
+        },
+      });
+
+      clearInterval(keepalive);
+      res.write(`data: ${JSON.stringify({ type: 'done', cards, meta })}\n\n`);
+      res.end();
+    } catch (err: any) {
+      clearInterval(keepalive);
+      const mapped = mapApiError(err);
+      res.write(`data: ${JSON.stringify({ type: 'error', error: mapped.message })}\n\n`);
+      res.end();
     }
   });
 
@@ -422,7 +948,9 @@ CRITICAL RULES ON QUESTION COUNT & FULL CONCEPTUAL COVERAGE:
 
       const response = await generateFastContent({
         contents: [{ role: 'user', parts: [...fileParts, { text: basePrompt }] }],
+        preferHighReasoning: true,
         config: {
+          maxOutputTokens: 32768,
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.ARRAY,

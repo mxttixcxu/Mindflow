@@ -79,17 +79,127 @@ export const parseBrainstormInput = async (input: string) => {
     });
 };
 
+export type FlashcardCoverageDepth = 'standard' | 'complete' | 'exhaustive';
+
+export interface FlashcardProgressEvent {
+    phase: 'analyzing' | 'mapped' | 'generating';
+    completedBatches: number;
+    totalBatches: number;
+    totalConcepts: number;
+    currentSection?: string;
+    cardsCount: number;
+    sections?: string[];
+}
+
+export interface FlashcardGenerationOptions {
+    coverageDepth?: FlashcardCoverageDepth;
+    existingFronts?: string[];
+}
+
 export const generateFlashcards = async (
     files: { base64: string; mimeType: string }[],
     language: string = 'en',
-    topicOrNotes?: string
+    topicOrNotes?: string,
+    options?: FlashcardGenerationOptions
 ) => {
     const result = await postJson<{ front: string; back: string }[]>('/api/gemini/flashcards', {
         files,
         language,
         topicOrNotes,
+        coverageDepth: options?.coverageDepth,
+        existingFronts: options?.existingFronts,
     });
     return Array.isArray(result) ? result : [];
+};
+
+export const generateFlashcardsStream = async (
+    files: { base64: string; mimeType: string }[],
+    language: string = 'en',
+    topicOrNotes: string | undefined,
+    options: FlashcardGenerationOptions | undefined,
+    onProgress?: (event: FlashcardProgressEvent) => void
+): Promise<{
+    cards: { front: string; back: string }[];
+    meta?: { sectionsCount: number; conceptsCount: number; depth: FlashcardCoverageDepth };
+}> => {
+    const response = await fetch('/api/gemini/flashcards/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            files,
+            language,
+            topicOrNotes,
+            coverageDepth: options?.coverageDepth || 'exhaustive',
+            existingFronts: options?.existingFronts,
+        }),
+    });
+
+    if (!response.ok || !response.body) {
+        const cards = await generateFlashcards(files, language, topicOrNotes, options);
+        return { cards };
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let finalCards: { front: string; back: string }[] | null = null;
+    let finalMeta: { sectionsCount: number; conceptsCount: number; depth: FlashcardCoverageDepth } | undefined;
+
+    const processEventChunk = (eventChunk: string) => {
+        const lines = eventChunk.split('\n');
+        for (const line of lines) {
+            if (!line.startsWith('data: ')) continue;
+            const jsonStr = line.slice(6).trim();
+            if (!jsonStr) continue;
+            let payload: any;
+            try {
+                payload = JSON.parse(jsonStr);
+            } catch {
+                continue;
+            }
+            if (payload.type === 'error' || payload.error) {
+                throw new Error(payload.error || 'Flashcard generation failed.');
+            }
+            if (payload.type === 'progress' && onProgress) {
+                onProgress({
+                    phase: payload.phase,
+                    completedBatches: payload.completedBatches || 0,
+                    totalBatches: payload.totalBatches || 0,
+                    totalConcepts: payload.totalConcepts || 0,
+                    currentSection: payload.currentSection,
+                    cardsCount: payload.cardsCount || 0,
+                    sections: payload.sections,
+                });
+            }
+            if (payload.type === 'done') {
+                finalCards = Array.isArray(payload.cards) ? payload.cards : [];
+                finalMeta = payload.meta;
+            }
+        }
+    };
+
+    while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const events = buffer.split('\n\n');
+        buffer = events.pop() || '';
+        for (const event of events) {
+            processEventChunk(event);
+        }
+    }
+
+    if (buffer.trim()) {
+        processEventChunk(buffer);
+    }
+
+    if (finalCards !== null) {
+        return { cards: finalCards, meta: finalMeta };
+    }
+
+    const fallbackCards = await generateFlashcards(files, language, topicOrNotes, options);
+    return { cards: fallbackCards };
 };
 
 export const generateQuiz = async (

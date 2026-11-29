@@ -2,7 +2,13 @@ import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { useStudy, generateId, getLocalDate } from '../context/StudyContext';
 import { useAuth } from '../context/AuthContext';
 import { useUI } from '../context/UIContext';
-import { generateFlashcards, generateQuiz, evaluateQuiz } from '../services/geminiService';
+import {
+  generateFlashcardsStream,
+  generateQuiz,
+  evaluateQuiz,
+  FlashcardCoverageDepth,
+  FlashcardProgressEvent
+} from '../services/geminiService';
 import {
   createFlashcard,
   isCardDue,
@@ -88,10 +94,14 @@ const CardStudy = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [loadingText, setLoadingText] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [coverageDepth, setCoverageDepth] = useState<FlashcardCoverageDepth>('exhaustive');
+  const [genProgress, setGenProgress] = useState<FlashcardProgressEvent | null>(null);
+  const [showExpandPanel, setShowExpandPanel] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const csvImportRef = useRef<HTMLInputElement>(null);
   const deckCsvImportRef = useRef<HTMLInputElement>(null);
+  const expandFileInputRef = useRef<HTMLInputElement>(null);
 
   const activeDeck = useMemo(
     () => (activeDeckId ? decks.find(d => d.id === activeDeckId) || null : null),
@@ -234,6 +244,45 @@ const CardStudy = () => {
     e.target.value = '';
   };
 
+  // --- SHARED FILE READER HELPER ---
+  const readFilesToUploads = async (files: File[]) => {
+    const newUploads: { base64: string; mimeType: string; name: string }[] = [];
+    const promises = files.map((file: File) => new Promise<void>((resolve, reject) => {
+      const reader = new FileReader();
+      let mimeType = file.type;
+      const ext = file.name.split('.').pop()?.toLowerCase();
+
+      if (!mimeType || mimeType === '') {
+        if (['js', 'jsx', 'ts', 'tsx', 'mjs'].includes(ext || '')) mimeType = 'text/javascript';
+        else if (['md', 'txt', 'csv'].includes(ext || '')) mimeType = 'text/plain';
+        else if (['c', 'cpp', 'h', 'hpp'].includes(ext || '')) mimeType = 'text/x-c';
+        else if (['py'].includes(ext || '')) mimeType = 'text/x-python';
+        else if (['java'].includes(ext || '')) mimeType = 'text/x-java-source';
+        else if (['html'].includes(ext || '')) mimeType = 'text/html';
+        else if (['css'].includes(ext || '')) mimeType = 'text/css';
+        else if (['json'].includes(ext || '')) mimeType = 'application/json';
+        else mimeType = 'application/octet-stream';
+      }
+
+      reader.onload = (event) => {
+        if (event.target?.result) {
+          const base64String = (event.target.result as string).split(',')[1];
+          newUploads.push({
+            base64: base64String,
+            mimeType: mimeType || 'application/pdf',
+            name: file.name
+          });
+          resolve();
+        }
+      };
+      reader.onerror = () => reject(new Error(`Failed to read file: ${file.name}`));
+      reader.readAsDataURL(file);
+    }));
+
+    await Promise.all(promises);
+    return newUploads;
+  };
+
   // --- FILE UPLOAD FOR AI GENERATION ---
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     setError(null);
@@ -241,42 +290,8 @@ const CardStudy = () => {
 
     if (e.target.files && e.target.files.length > 0) {
       const files = Array.from(e.target.files);
-      const newUploads: { base64: string; mimeType: string; name: string }[] = [];
-
       try {
-        const promises = files.map((file: File) => new Promise<void>((resolve, reject) => {
-          const reader = new FileReader();
-          let mimeType = file.type;
-          const ext = file.name.split('.').pop()?.toLowerCase();
-
-          if (!mimeType || mimeType === '') {
-            if (['js', 'jsx', 'ts', 'tsx', 'mjs'].includes(ext || '')) mimeType = 'text/javascript';
-            else if (['md', 'txt', 'csv'].includes(ext || '')) mimeType = 'text/plain';
-            else if (['c', 'cpp', 'h', 'hpp'].includes(ext || '')) mimeType = 'text/x-c';
-            else if (['py'].includes(ext || '')) mimeType = 'text/x-python';
-            else if (['java'].includes(ext || '')) mimeType = 'text/x-java-source';
-            else if (['html'].includes(ext || '')) mimeType = 'text/html';
-            else if (['css'].includes(ext || '')) mimeType = 'text/css';
-            else if (['json'].includes(ext || '')) mimeType = 'application/json';
-            else mimeType = 'application/octet-stream';
-          }
-
-          reader.onload = (event) => {
-            if (event.target?.result) {
-              const base64String = (event.target.result as string).split(',')[1];
-              newUploads.push({
-                base64: base64String,
-                mimeType: mimeType || 'application/pdf',
-                name: file.name
-              });
-              resolve();
-            }
-          };
-          reader.onerror = () => reject(new Error(`Failed to read file: ${file.name}`));
-          reader.readAsDataURL(file);
-        }));
-
-        await Promise.all(promises);
+        const newUploads = await readFilesToUploads(files);
         setUploadedFiles(prev => [...prev, ...newUploads]);
         if (!topicFocus && files[0]?.name) {
           setTopicFocus(files[0].name.replace(/\.[^/.]+$/, ''));
@@ -285,6 +300,7 @@ const CardStudy = () => {
       } catch (err: any) {
         setError(err.message || 'Error processing files');
       }
+      e.target.value = '';
     }
   };
 
@@ -318,7 +334,7 @@ const CardStudy = () => {
     }
   };
 
-  // --- AI FLASHCARD GENERATION (AUTO-SAVED TO PERSISTENT LIBRARY!) ---
+  // --- AI FLASHCARD GENERATION (2-STAGE EXHAUSTIVE + LIVE PROGRESS) ---
   const handleGenerateFlashcards = async () => {
     const payloadFiles = getPayloadFiles();
     if (payloadFiles.length === 0 && !topicFocus.trim() && !textNotes.trim()) {
@@ -327,9 +343,16 @@ const CardStudy = () => {
     }
     setIsLoading(true);
     setLoadingText(t('cardStudy.generating'));
+    setGenProgress(null);
     setError(null);
     try {
-      const generated = await generateFlashcards(payloadFiles, settings.language, topicFocus || textNotes);
+      const { cards: generated } = await generateFlashcardsStream(
+        payloadFiles,
+        settings.language,
+        topicFocus || textNotes,
+        { coverageDepth },
+        (progress) => setGenProgress(progress)
+      );
       if (generated.length === 0) {
         throw new Error(isIt ? 'Nessuna flashcard generata. Prova a dettagliare l\'argomento.' : 'Could not generate cards.');
       }
@@ -359,6 +382,64 @@ const CardStudy = () => {
       setError(err.message || 'Failed to generate.');
     } finally {
       setIsLoading(false);
+      setGenProgress(null);
+    }
+  };
+
+  // --- AI GAP-FILLER: APPEND MISSING FLASHCARDS TO EXISTING DECK ---
+  const handleExpandDeckWithAI = async (
+    targetDeck: FlashcardDeck,
+    filesOverride?: { base64: string; mimeType: string; name: string }[]
+  ) => {
+    const sourceFiles = filesOverride && filesOverride.length > 0 ? filesOverride : uploadedFiles;
+    const topicHint = [targetDeck.title, targetDeck.subject].filter(Boolean).join(' — ');
+    const payloadFiles = sourceFiles.map(({ base64, mimeType }) => ({ base64, mimeType }));
+
+    setIsLoading(true);
+    setLoadingText(t('cardStudy.expandDeckTitle'));
+    setGenProgress(null);
+    setError(null);
+    setShowExpandPanel(false);
+    try {
+      const { cards: newGenerated } = await generateFlashcardsStream(
+        payloadFiles,
+        settings.language,
+        topicHint,
+        {
+          coverageDepth: 'exhaustive',
+          existingFronts: targetDeck.cards.map(c => c.front),
+        },
+        (progress) => setGenProgress(progress)
+      );
+
+      if (newGenerated.length === 0) {
+        showToast(t('cardStudy.noMissingCardsFound'), 'info');
+      } else {
+        const flashcardItems: Flashcard[] = newGenerated.map(c =>
+          createFlashcard(generateId(), c.front, c.back, todayStr)
+        );
+        addCardsToDeck(targetDeck.id, flashcardItems);
+        showToast(`+${flashcardItems.length} ${t('cardStudy.missingCardsAdded')}`, 'success');
+      }
+      setMode('deck_editor');
+    } catch (err: any) {
+      showToast(err.message || 'Failed to generate missing cards.', 'error');
+    } finally {
+      setIsLoading(false);
+      setGenProgress(null);
+    }
+  };
+
+  const handleExpandFileUpload = async (e: React.ChangeEvent<HTMLInputElement>, targetDeck: FlashcardDeck) => {
+    if (!e.target.files || e.target.files.length === 0) return;
+    const files = Array.from(e.target.files);
+    e.target.value = '';
+    try {
+      const uploads = await readFilesToUploads(files);
+      setUploadedFiles(uploads);
+      await handleExpandDeckWithAI(targetDeck, uploads);
+    } catch (err: any) {
+      showToast(err.message || 'Error reading file.', 'error');
     }
   };
 
@@ -998,6 +1079,24 @@ const CardStudy = () => {
               accept=".csv,.txt,.tsv"
               onChange={(e) => handleCSVImportFile(e, activeDeck.id)}
             />
+            <input
+              type="file"
+              ref={expandFileInputRef}
+              className="hidden"
+              multiple
+              accept="application/pdf,image/*,text/*,.md,.txt,.js,.ts,.py,.java,.c,.cpp,.h,.hpp,.cs,.html,.css,.json,.sql"
+              onChange={(e) => handleExpandFileUpload(e, activeDeck)}
+            />
+            <button
+              onClick={() => setShowExpandPanel(prev => !prev)}
+              className={`px-3 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-colors ${
+                showExpandPanel
+                  ? 'bg-violet-500/15 border-violet-500/40 text-violet-400'
+                  : 'bg-[var(--bg-card)] border-[var(--border)] hover:border-violet-500/40 text-[var(--text-main)]'
+              }`}
+            >
+              <Sparkles size={13} className="text-violet-400" /> {t('cardStudy.expandDeckBtn')}
+            </button>
             <button
               onClick={() => deckCsvImportRef.current?.click()}
               className="px-3 py-2 rounded-xl text-xs font-bold bg-[var(--bg-card)] border border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text-main)] flex items-center gap-1.5"
@@ -1018,6 +1117,54 @@ const CardStudy = () => {
             </button>
           </div>
         </div>
+
+        {/* AI Gap-Filler Panel */}
+        {showExpandPanel && (
+          <div className="mb-6 p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-violet-500/10 via-fuchsia-500/5 to-transparent border border-violet-500/30 animate-scale-in space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-[var(--text-main)] flex items-center gap-2">
+                  <Sparkles size={15} className="text-violet-400" />
+                  {t('cardStudy.expandDeckTitle')}
+                </h3>
+                <p className="text-xs text-[var(--text-muted)] mt-1 leading-relaxed">
+                  {t('cardStudy.expandDeckHint')}
+                </p>
+              </div>
+              <button
+                onClick={() => setShowExpandPanel(false)}
+                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-input)]"
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              {uploadedFiles.length > 0 && (
+                <button
+                  onClick={() => handleExpandDeckWithAI(activeDeck, uploadedFiles)}
+                  className="px-3.5 py-2 rounded-xl text-xs font-bold bg-violet-600 hover:bg-violet-500 text-white flex items-center gap-1.5 shadow-md shadow-violet-500/20"
+                >
+                  <Sparkles size={13} />
+                  <span className="truncate max-w-[240px]">
+                    {t('cardStudy.expandUseCurrentFiles')} ({uploadedFiles[0].name}{uploadedFiles.length > 1 ? ` +${uploadedFiles.length - 1}` : ''})
+                  </span>
+                </button>
+              )}
+              <button
+                onClick={() => expandFileInputRef.current?.click()}
+                className="px-3.5 py-2 rounded-xl text-xs font-bold bg-[var(--bg-card)] border border-violet-500/40 hover:bg-violet-500/10 text-[var(--text-main)] flex items-center gap-1.5"
+              >
+                <Upload size={13} className="text-violet-400" /> {t('cardStudy.expandUploadPdf')}
+              </button>
+              <button
+                onClick={() => handleExpandDeckWithAI(activeDeck, [])}
+                className="px-3.5 py-2 rounded-xl text-xs font-bold bg-[var(--bg-input)] border border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-main)] flex items-center gap-1.5"
+              >
+                <Brain size={13} /> {t('cardStudy.expandByTopic')}
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Add New Card Form */}
         <form onSubmit={handleAddCardManual} className="mb-8 p-5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border)] shadow-sm space-y-3">
@@ -1155,11 +1302,29 @@ const CardStudy = () => {
   }
 
   // =========================================================================
-  // LOADING SCREEN
+  // LOADING SCREEN (WITH LIVE MULTI-STAGE FLASHCARD PROGRESS)
   // =========================================================================
   if (isLoading) {
+    const progressPct = genProgress
+      ? genProgress.phase === 'analyzing'
+        ? 14
+        : genProgress.phase === 'mapped'
+          ? 24
+          : genProgress.totalBatches > 0
+            ? Math.min(96, Math.round(24 + (genProgress.completedBatches / genProgress.totalBatches) * 72))
+            : 50
+      : null;
+
+    const stageSubtitle = genProgress
+      ? genProgress.phase === 'analyzing'
+        ? t('cardStudy.progressAnalyzing')
+        : genProgress.phase === 'mapped'
+          ? t('cardStudy.progressMapped')
+          : `${t('cardStudy.progressGenerating')} ${Math.min(genProgress.completedBatches + (genProgress.completedBatches < genProgress.totalBatches ? 1 : 0), genProgress.totalBatches)}/${genProgress.totalBatches}${genProgress.currentSection ? `: ${genProgress.currentSection}` : ''}`
+      : t('cardStudy.adaptiveNotice');
+
     return (
-      <div className="flex flex-col items-center justify-center h-screen animate-fade-in p-6 text-center">
+      <div className="flex flex-col items-center justify-center min-h-[calc(100dvh-5rem)] md:h-screen animate-fade-in p-6 text-center">
         <div className="relative mb-6">
           <div className="w-24 h-24 rounded-full border-4 border-violet-500/30 border-t-violet-500 animate-spin" />
           <div className="absolute inset-0 flex items-center justify-center animate-pulse">
@@ -1167,7 +1332,30 @@ const CardStudy = () => {
           </div>
         </div>
         <h3 className="text-xl font-bold text-[var(--text-main)] mb-2">{loadingText}</h3>
-        <p className="text-xs text-[var(--text-muted)] max-w-md">{t('cardStudy.adaptiveNotice')}</p>
+        <p className="text-xs text-[var(--text-muted)] max-w-md leading-relaxed">{stageSubtitle}</p>
+
+        {genProgress && progressPct !== null && (
+          <div className="mt-5 w-full max-w-sm space-y-3">
+            <div className="h-2 w-full bg-[var(--bg-input)] rounded-full overflow-hidden border border-[var(--border)]">
+              <div
+                className="h-full bg-gradient-to-r from-violet-500 to-fuchsia-500 transition-all duration-500 rounded-full"
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] font-mono">
+              {genProgress.totalConcepts > 0 && (
+                <span className="px-2.5 py-1 rounded-full bg-[var(--bg-card)] border border-[var(--border)] text-[var(--text-muted)]">
+                  {genProgress.totalConcepts} {t('cardStudy.progressConceptsFound')}
+                </span>
+              )}
+              {genProgress.cardsCount > 0 && (
+                <span className="px-2.5 py-1 rounded-full bg-violet-500/15 border border-violet-500/30 text-violet-400 font-bold">
+                  ✨ {genProgress.cardsCount} {t('cardStudy.progressCardsGenerated')}
+                </span>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -1180,17 +1368,36 @@ const CardStudy = () => {
       ? `${uploadedFiles.length} file: ${uploadedFiles.map(f => f.name).join(', ')}`
       : `${topicFocus || (isIt ? 'Appunti di studio' : 'Study Notes')}`;
 
+    const depthOptions: { id: FlashcardCoverageDepth; title: string; desc: string; recommended?: boolean }[] = [
+      {
+        id: 'standard',
+        title: t('cardStudy.coverageStandardTitle'),
+        desc: t('cardStudy.coverageStandardDesc'),
+      },
+      {
+        id: 'complete',
+        title: t('cardStudy.coverageCompleteTitle'),
+        desc: t('cardStudy.coverageCompleteDesc'),
+      },
+      {
+        id: 'exhaustive',
+        title: t('cardStudy.coverageExhaustiveTitle'),
+        desc: t('cardStudy.coverageExhaustiveDesc'),
+        recommended: true,
+      },
+    ];
+
     return (
       <div className="px-4 pt-3 pb-6 sm:p-6 md:p-8 max-w-4xl mx-auto min-h-[calc(100dvh-5rem)] md:min-h-screen flex flex-col justify-center animate-scale-in">
         <h2 className="text-3xl font-bold text-center mb-2 text-[var(--text-main)]">{t('cardStudy.modeSelect')}</h2>
 
-        <div className="text-center mb-6 flex flex-wrap items-center justify-center gap-2">
+        <div className="text-center mb-5 flex flex-wrap items-center justify-center gap-2">
           <span className="bg-[var(--bg-input)] px-3 py-1 rounded-full text-xs font-mono text-[var(--text-muted)] border border-[var(--border)] truncate max-w-md">
             {sourceLabel}
           </span>
         </div>
 
-        <div className="mb-6 p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border)] max-w-xl mx-auto w-full">
+        <div className="mb-4 p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border)] max-w-2xl mx-auto w-full">
           <label className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] block mb-1.5 flex items-center gap-1.5">
             <Target size={14} className="text-violet-400" />
             {t('cardStudy.topicFocusLabel')}
@@ -1203,6 +1410,43 @@ const CardStudy = () => {
             className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-xl px-3 py-2 text-sm text-[var(--text-main)] outline-none focus:border-violet-500 transition-colors"
           />
           <span className="text-[11px] text-[var(--text-muted)] mt-1 block">{t('cardStudy.topicFocusHint')}</span>
+        </div>
+
+        {/* Coverage Depth Selector */}
+        <div className="mb-6 p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border)] max-w-2xl mx-auto w-full">
+          <label className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] mb-2.5 flex items-center gap-1.5">
+            <Sparkles size={14} className="text-violet-400" />
+            {t('cardStudy.coverageLabel')}
+          </label>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            {depthOptions.map(opt => {
+              const active = coverageDepth === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setCoverageDepth(opt.id)}
+                  className={`p-3 rounded-xl border text-left transition-all ${
+                    active
+                      ? 'bg-violet-500/12 border-violet-500 ring-1 ring-violet-500/40'
+                      : 'bg-[var(--bg-input)] border-[var(--border)] hover:border-violet-500/40'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1.5 mb-1">
+                    <span className={`text-xs font-bold ${active ? 'text-violet-400' : 'text-[var(--text-main)]'}`}>
+                      {opt.title}
+                    </span>
+                    {opt.recommended && (
+                      <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-violet-500/20 text-violet-400">
+                        {t('cardStudy.recommendedBadge')}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-[var(--text-muted)] leading-snug">{opt.desc}</p>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {error && (
