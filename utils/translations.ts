@@ -408,7 +408,7 @@ export const translations = {
         "Mix up your study locations to trigger context-dependent memory cues."
       ],
       initializing: "Initializing System...",
-      initMessage: "Complete your first study session to generate your Study DNA and unlock metrics.",
+      initMessage: "Complete a Focus session, review Flashcards, or take a Simulated Exam to generate your Study DNA.",
       calibrating: "Calibrating...",
       pending: "Pending data...",
       stable: "Stable",
@@ -416,7 +416,7 @@ export const translations = {
       confidence: "Confidence",
       basedOnHistory: "Based on entered grades",
       dnaVisual: "Study DNA Visualization",
-      lockedDNA: "Locked: Complete 1 Session",
+      lockedDNA: "Locked: Complete 1 Study Activity",
       sessions: "Sessions",
       rating: "Rating",
       radar: {
@@ -428,14 +428,45 @@ export const translations = {
       },
       chronotypes: {
         morningLark: "Morning Lark",
+        afternoonPower: "Afternoon Power",
         nightOwl: "Night Owl",
         flexible: "Flexible"
+      },
+      learningStyles: {
+        activeRecall: "Active Recall",
+        examStrategist: "Exam Strategist",
+        deepFocus: "Deep Focus",
+        multimodal: "Multimodal",
+        mixed: "Balanced"
       },
       burnoutLevels: {
         critical: "Critical",
         high: "High",
         moderate: "Moderate",
         low: "Low"
+      },
+      burnoutAdvice: {
+        critical: "Overload detected — take a real break now",
+        high: "High load — pause 15–20 min to recover",
+        moderate: "Solid pace — schedule a short break soon",
+        low: "Sustainable pace"
+      },
+      energyShort: "Energy",
+      memoryHealthShort: "Memory",
+      heavyDaysLabel: "heavy days",
+      activeRecallVolume: "Active Recall",
+      flashcardsMethod: "Flashcards SM-2",
+      simExamMethod: "Simulated Exams",
+      reviewsUnit: "reviews",
+      examsUnit: "exams",
+      retentionLabel: "SM-2 Retention",
+      avgScoreLabel: "Avg Score",
+      dynamicTips: {
+        burnout: "Your cognitive load is high right now (including flashcards/exams and recent intensity). Take a 15–20 min offline break to lock in long-term memory.",
+        dueCards: "You have {count} SM-2 flashcards due today. Even a quick 10-minute review will strengthen retention and keep your streak alive.",
+        lowMemory: "Your Memory axis can grow fastest with Active Recall: review your Flashcards SM-2 decks or try an AI Simulated Exam.",
+        lowConsistency: "Consistency beats marathons: even 10 minutes of flashcards or one short focus block daily will lift your curve fast.",
+        lowAttention: "Try shorter distraction-free focus sprints (25–35 min) and park stray thoughts to boost your Attention score."
       },
       confidenceLevels: {
         high: "High",
@@ -1099,7 +1130,7 @@ export const translations = {
         "Cambia luogo di studio per attivare indizi di memoria legati al contesto."
       ],
       initializing: "Inizializzazione Sistema...",
-      initMessage: "Completa la prima sessione per generare il tuo DNA di Studio e sbloccare le metriche.",
+      initMessage: "Completa una sessione Focus, ripassa delle Flashcard o fai un Esame Simulato per generare il tuo DNA di Studio.",
       calibrating: "Calibrazione...",
       pending: "In attesa...",
       stable: "Stabile",
@@ -1107,7 +1138,7 @@ export const translations = {
       confidence: "Confidenza",
       basedOnHistory: "Basato solo sui voti inseriti",
       dnaVisual: "Visualizzazione DNA Studio",
-      lockedDNA: "Bloccato: Completa 1 Sessione",
+      lockedDNA: "Bloccato: Completa 1 Attività di Studio",
       sessions: "Sessioni",
       rating: "Valutazione",
       radar: {
@@ -1119,14 +1150,45 @@ export const translations = {
       },
       chronotypes: {
         morningLark: "Allodola Mattiniera",
+        afternoonPower: "Potenza Pomeridiana",
         nightOwl: "Gufo Notturno",
         flexible: "Flessibile / Equilibrato"
+      },
+      learningStyles: {
+        activeRecall: "Active Recall",
+        examStrategist: "Stratega da Esame",
+        deepFocus: "Focus Profondo",
+        multimodal: "Multimodale",
+        mixed: "Equilibrato"
       },
       burnoutLevels: {
         critical: "Critico",
         high: "Alto",
         moderate: "Moderato",
         low: "Basso"
+      },
+      burnoutAdvice: {
+        critical: "Sovraccarico rilevato — fai una pausa vera ora",
+        high: "Carico alto — stacca 15–20 min per recuperare",
+        moderate: "Ritmo intenso — prevedi una breve pausa",
+        low: "Ritmo sostenibile"
+      },
+      energyShort: "Energia",
+      memoryHealthShort: "Memoria",
+      heavyDaysLabel: "gg intensi",
+      activeRecallVolume: "Studio Attivo",
+      flashcardsMethod: "Flashcard SM-2",
+      simExamMethod: "Esami Simulati",
+      reviewsUnit: "ripassi",
+      examsUnit: "esami",
+      retentionLabel: "Ritenzione SM-2",
+      avgScoreLabel: "Voto Medio",
+      dynamicTips: {
+        burnout: "Il tuo carico cognitivo è alto (tra focus, flashcard, esami e giorni intensi). Stacca 15–20 minuti per consolidare la memoria.",
+        dueCards: "Hai {count} flashcard SM-2 da ripassare oggi: bastano 10 minuti per fissarle nella memoria a lungo termine e mantenere la serie.",
+        lowMemory: "L'asse Memoria cresce più velocemente con l'Active Recall: ripassa un mazzo di Flashcard SM-2 o fai un Esame Simulato.",
+        lowConsistency: "La costanza batte le maratone: anche 10 minuti di flashcard o un breve blocco focus al giorno fanno salire subito il DNA.",
+        lowAttention: "Prova blocchi più brevi senza distrazioni (25–35 min) usando il parcheggio distrazioni per alzare l'Attenzione."
       },
       confidenceLevels: {
         high: "Alta",

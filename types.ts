@@ -22,6 +22,7 @@ export interface Test {
   readiness?: number; // 1-10 self-assessment of preparedness
   type?: 'real' | 'simulation'; // New field to distinguish exam types
   durationMinutes?: number; // Actual elapsed duration for simulated exams
+  completedAt?: number; // Exact completion timestamp for DNA chronotype & burnout analysis
 }
 
 export interface Project {
@@ -79,10 +80,13 @@ export interface ChatMessage {
 }
 
 export interface StudyDNA {
-  chronotype: 'Morning Lark' | 'Night Owl' | 'Afternoon Power' | 'Undetermined';
+  chronotype: 'Morning Lark' | 'Night Owl' | 'Afternoon Power' | 'Flexible' | 'Undetermined';
   averageSessionDuration: number;
-  learningStyle: string; // inferred from methods used
+  learningStyle: 'Active Recall' | 'Exam Strategist' | 'Deep Focus' | 'Multimodal' | 'Mixed';
   burnoutRisk: 'Low' | 'Moderate' | 'High' | 'Critical';
+  burnoutScore?: number; // 0-100 smooth cognitive load percentage
+  todayLoadMinutes?: number; // effective cognitive load units today
+  fatigueDays?: number; // consecutive heavy days contributing to burnout
   memoryHealth: number; // 0-100%
   // New computed metrics for Radar Chart (0-100)
   metrics: {

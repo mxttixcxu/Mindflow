@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { getAccentPalette } from '../utils/themeConfig';
 import { addDaysToLocalDate, parseLocalDate } from '../utils/dateUtils';
 import { aggregateDailyStudyActivity, DailyStudyActivity } from '../utils/studyActivity';
+import { isCardDue } from '../utils/sm2';
 import {
   Tooltip, ResponsiveContainer, Radar, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis,
   BarChart, Bar, XAxis, YAxis, CartesianGrid
@@ -60,7 +61,39 @@ const Stats = () => {
   const targetCfu = settings.targetCfu || 180;
 
   const completedSessions = useMemo(() => sessions.filter(s => s.completed), [sessions]);
-  const hasData = completedSessions.length > 0;
+  const simulatedExams = useMemo(() => tests.filter(item => item.type === 'simulation'), [tests]);
+  const flashcardStats = useMemo(() => {
+    const todayStr = getLocalDate();
+    let totalReviews = 0;
+    let reviewedCards = 0;
+    let masteredCards = 0;
+    let dueCards = 0;
+    let easeSum = 0;
+
+    decks.forEach(deck => {
+      (deck.cards || []).forEach(card => {
+        if (isCardDue(card, todayStr)) dueCards++;
+        const revCount = Array.isArray(card.reviewDates) && card.reviewDates.length > 0
+          ? card.reviewDates.length
+          : card.lastReviewedAt ? 1 : 0;
+        if (revCount > 0) {
+          totalReviews += revCount;
+          reviewedCards++;
+          easeSum += Number(card.easeFactor) || 2.5;
+          if ((card.repetitions || 0) >= 2) masteredCards++;
+        }
+      });
+    });
+
+    const avgEase = reviewedCards > 0 ? easeSum / reviewedCards : 2.5;
+    const easeNorm = Math.max(0, Math.min(1, (avgEase - 1.3) / 1.4));
+    const masteredRatio = reviewedCards > 0 ? masteredCards / reviewedCards : 0;
+    const retentionPct = reviewedCards > 0 ? Math.round(Math.min(100, easeNorm * 65 + masteredRatio * 35)) : 0;
+
+    return { totalReviews, reviewedCards, masteredCards, dueCards, retentionPct };
+  }, [decks]);
+
+  const hasData = completedSessions.length > 0 || flashcardStats.totalReviews > 0 || simulatedExams.length > 0;
 
   const handleOpenBadges = () => {
     setIsSoundMenuOpen(false);
@@ -195,7 +228,7 @@ const Stats = () => {
     return parts;
   };
 
-  // --- WEEKLY HOURS BAR CHART (LAST 8 WEEKS) ---
+  // --- WEEKLY HOURS BAR CHART (LAST 8 WEEKS: FOCUS + SIMULATED EXAMS + FLASHCARDS) ---
   const weeklyHoursData = useMemo(() => {
     const todayStr = getLocalDate();
     const todayDate = parseLocalDate(todayStr);
@@ -203,18 +236,33 @@ const Stats = () => {
     const mondayOffset = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
     const currentWeekMonday = addDaysToLocalDate(todayStr, mondayOffset);
 
+    const activeByDate = aggregateDailyStudyActivity({
+      sessions,
+      decks,
+      tests,
+      tasks,
+      includeTasks: false
+    });
+
     const bars = [];
     for (let i = 7; i >= 0; i--) {
       const wStart = addDaysToLocalDate(currentWeekMonday, -i * 7);
-      const wEnd = addDaysToLocalDate(wStart, 6);
-      const weekSessions = completedSessions.filter(s => s.date >= wStart && s.date <= wEnd);
-      const mins = weekSessions.reduce((acc, s) => acc + (Number(s.durationMinutes) || 0), 0);
+      let mins = 0;
+      let sessionsCount = 0;
+      for (let d = 0; d < 7; d++) {
+        const dStr = addDaysToLocalDate(wStart, d);
+        const act = activeByDate.get(dStr);
+        if (act) {
+          mins += act.realStudyMins;
+          sessionsCount += act.focusSessions + act.simulatedExams;
+        }
+      }
       const dt = parseLocalDate(wStart);
       const label = dt.toLocaleDateString(locale, { day: 'numeric', month: 'short' });
       bars.push({
         label,
         hours: Number((mins / 60).toFixed(2)),
-        sessions: weekSessions.length
+        sessions: sessionsCount
       });
     }
 
@@ -222,7 +270,7 @@ const Stats = () => {
     const avgWeekly = Number((totalLast8 / 8).toFixed(1));
     const thisWeekHours = bars[bars.length - 1]?.hours || 0;
     return { bars, avgWeekly, thisWeekHours };
-  }, [completedSessions, locale]);
+  }, [sessions, decks, tests, tasks, locale]);
 
   // --- REAL GRADUATION STATS & WHAT-IF SIMULATOR (EXCLUDING SIMULATIONS) ---
   const graduationMetrics = useMemo(() => {
@@ -363,8 +411,19 @@ const Stats = () => {
   const getChronotypeLabel = (chronotype: string) => {
     switch (chronotype) {
       case 'Morning Lark': return t('stats.chronotypes.morningLark');
+      case 'Afternoon Power': return t('stats.chronotypes.afternoonPower');
       case 'Night Owl': return t('stats.chronotypes.nightOwl');
       default: return t('stats.chronotypes.flexible');
+    }
+  };
+
+  const getLearningStyleLabel = (style: string) => {
+    switch (style) {
+      case 'Active Recall': return t('stats.learningStyles.activeRecall');
+      case 'Exam Strategist': return t('stats.learningStyles.examStrategist');
+      case 'Deep Focus': return t('stats.learningStyles.deepFocus');
+      case 'Multimodal': return t('stats.learningStyles.multimodal');
+      default: return t('stats.learningStyles.mixed');
     }
   };
 
@@ -374,6 +433,15 @@ const Stats = () => {
       case 'High': return t('stats.burnoutLevels.high');
       case 'Moderate': return t('stats.burnoutLevels.moderate');
       default: return t('stats.burnoutLevels.low');
+    }
+  };
+
+  const getBurnoutAdvice = (risk: string) => {
+    switch (risk) {
+      case 'Critical': return t('stats.burnoutAdvice.critical');
+      case 'High': return t('stats.burnoutAdvice.high');
+      case 'Moderate': return t('stats.burnoutAdvice.moderate');
+      default: return t('stats.burnoutAdvice.low');
     }
   };
 
@@ -387,7 +455,8 @@ const Stats = () => {
   const getChronotypeIcon = () => {
     if (dna.chronotype === 'Morning Lark') return <Sun size={20} className="text-amber-400" />;
     if (dna.chronotype === 'Night Owl') return <Moon size={20} className="text-indigo-400" />;
-    return <Zap size={20} className="text-orange-400" />;
+    if (dna.chronotype === 'Afternoon Power') return <Zap size={20} className="text-orange-400" />;
+    return <Activity size={20} className="text-violet-400" />;
   };
 
   const getBurnoutColor = () => {
@@ -398,12 +467,12 @@ const Stats = () => {
   };
 
   const getBurnoutWidth = () => {
-    switch (dna.burnoutRisk) {
-      case 'Critical': return '100%';
-      case 'High': return '75%';
-      case 'Moderate': return '50%';
-      default: return '25%';
-    }
+    const score = typeof dna.burnoutScore === 'number' ? dna.burnoutScore : (
+      dna.burnoutRisk === 'Critical' ? 95 :
+      dna.burnoutRisk === 'High' ? 72 :
+      dna.burnoutRisk === 'Moderate' ? 48 : 14
+    );
+    return `${Math.max(8, Math.min(100, score))}%`;
   };
 
   const handleLogoClick = () => {
@@ -413,41 +482,122 @@ const Stats = () => {
   };
 
   const methodStats = useMemo(() => {
-    const counts: Record<string, { count: number; totalEff: number }> = {};
+    type MethodRow = {
+      key: string;
+      name: string;
+      countLabel: string;
+      metricLabel: string;
+      valueLabel: string;
+      barPct: number;
+      sortWeight: number;
+    };
+
+    const rows: MethodRow[] = [];
+    const counts: Record<string, { count: number; totalEff: number; ratedCount: number }> = {};
     completedSessions.forEach(s => {
       const method = s.preSession?.method || 'Pomodoro';
-      if (!counts[method]) counts[method] = { count: 0, totalEff: 0 };
+      if (!counts[method]) counts[method] = { count: 0, totalEff: 0, ratedCount: 0 };
       counts[method].count += 1;
-      counts[method].totalEff += (s.postSession?.efficiencyRating || 0);
+      if ((s.postSession?.efficiencyRating || 0) > 0) {
+        counts[method].totalEff += s.postSession!.efficiencyRating;
+        counts[method].ratedCount += 1;
+      }
     });
-    return Object.entries(counts)
-      .map(([name, data]) => ({
+
+    Object.entries(counts).forEach(([name, data]) => {
+      const avgEffNum = data.ratedCount > 0 ? data.totalEff / data.ratedCount : 7.5;
+      rows.push({
+        key: name,
         name,
-        count: data.count,
-        avgEff: data.count > 0 ? (data.totalEff / data.count).toFixed(1) : '0'
-      }))
-      .sort((a, b) => b.count - a.count);
-  }, [completedSessions]);
+        countLabel: `${data.count} ${t('stats.sessions')}`,
+        metricLabel: `${t('stats.efficiency')} ${t('stats.rating')}`,
+        valueLabel: `${avgEffNum.toFixed(1)}/10`,
+        barPct: Math.min(100, (avgEffNum / 10) * 100),
+        sortWeight: data.count * 10,
+      });
+    });
+
+    if (flashcardStats.totalReviews > 0) {
+      rows.push({
+        key: 'Flashcards',
+        name: t('stats.flashcardsMethod'),
+        countLabel: `${flashcardStats.totalReviews} ${t('stats.reviewsUnit')}`,
+        metricLabel: t('stats.retentionLabel'),
+        valueLabel: `${flashcardStats.retentionPct}%`,
+        barPct: flashcardStats.retentionPct,
+        sortWeight: Math.max(12, Math.round(flashcardStats.totalReviews * 1.5)),
+      });
+    }
+
+    if (simulatedExams.length > 0) {
+      const gradedSims = simulatedExams.filter(s => s.grade !== undefined && s.grade !== null && !isNaN(Number(s.grade)));
+      const avgSim = gradedSims.length > 0
+        ? gradedSims.reduce((acc, s) => acc + ((Number(s.grade) / (Number(s.maxScore) || 30)) * 30), 0) / gradedSims.length
+        : 0;
+      rows.push({
+        key: 'SimulatedExams',
+        name: t('stats.simExamMethod'),
+        countLabel: `${simulatedExams.length} ${t('stats.examsUnit')}`,
+        metricLabel: t('stats.avgScoreLabel'),
+        valueLabel: gradedSims.length > 0 ? `${avgSim.toFixed(1)}/30` : `${simulatedExams.length}`,
+        barPct: gradedSims.length > 0 ? Math.min(100, (avgSim / 30) * 100) : 70,
+        sortWeight: simulatedExams.length * 14,
+      });
+    }
+
+    return rows.sort((a, b) => b.sortWeight - a.sortWeight);
+  }, [completedSessions, flashcardStats, simulatedExams, t]);
 
   useEffect(() => {
+    if (dna.burnoutRisk === 'Critical' || dna.burnoutRisk === 'High') {
+      setCurrentTip(t('stats.dynamicTips.burnout'));
+      return;
+    }
+    if (flashcardStats.dueCards >= 8) {
+      setCurrentTip(t('stats.dynamicTips.dueCards').replace('{count}', String(flashcardStats.dueCards)));
+      return;
+    }
+
+    const axisPairs: { key: 'attention' | 'memory' | 'consistency'; val: number }[] = [
+      { key: 'attention', val: dna.metrics.attention },
+      { key: 'memory', val: dna.metrics.memory },
+      { key: 'consistency', val: dna.metrics.consistency },
+    ];
+    const weakest = axisPairs.sort((a, b) => a.val - b.val)[0];
+
+    if (hasData && weakest.val < 65) {
+      if (weakest.key === 'memory') {
+        setCurrentTip(t('stats.dynamicTips.lowMemory'));
+        return;
+      }
+      if (weakest.key === 'consistency') {
+        setCurrentTip(t('stats.dynamicTips.lowConsistency'));
+        return;
+      }
+      if (weakest.key === 'attention') {
+        setCurrentTip(t('stats.dynamicTips.lowAttention'));
+        return;
+      }
+    }
+
     const tips = [
       t('stats.tips.0'), t('stats.tips.1'), t('stats.tips.2'), t('stats.tips.3'),
       t('stats.tips.4'), t('stats.tips.5'), t('stats.tips.6'), t('stats.tips.7')
     ];
-    const metrics = [dna.metrics.attention, dna.metrics.memory, dna.metrics.consistency];
-    const minMetricIdx = metrics.indexOf(Math.min(...metrics));
     const hour = new Date().getHours();
-    const index = (hour + minMetricIdx) % tips.length;
+    const index = hour % tips.length;
     const finalTip = tips[index].startsWith('stats.tips') ? tips[0] : tips[index];
     setCurrentTip(finalTip);
-  }, [dna, t]);
+  }, [dna, flashcardStats.dueCards, hasData, t]);
 
-  const getMethodIcon = (name: string) => {
-    switch (name) {
+  const getMethodIcon = (key: string) => {
+    switch (key) {
       case 'Pomodoro': return <Timer size={16} className="text-violet-500" />;
       case 'Feynman': return <BookOpen size={16} className="text-emerald-500" />;
       case 'Active Recall': return <Repeat size={16} className="text-blue-500" />;
       case 'Blurting': return <Zap size={16} className="text-amber-500" />;
+      case 'Flashcards': return <Layers size={16} className="text-violet-400" />;
+      case 'SimulatedExams': return <GraduationCap size={16} className="text-emerald-400" />;
       default: return <Layers size={16} className="text-[var(--text-muted)]" />;
     }
   };
@@ -561,37 +711,94 @@ const Stats = () => {
             <div className="flex items-center gap-1.5 sm:gap-2 mb-1.5 sm:mb-2 font-medium text-[var(--text-muted)] text-[10px] sm:text-xs uppercase tracking-wider">
               <Brain size={13} /> {t('stats.dna')}
             </div>
-            <div className="flex items-center gap-2 sm:gap-3 mb-1.5 sm:mb-2">
+            <div className="flex items-center gap-2 sm:gap-3 mb-2">
               {hasData ? getChronotypeIcon() : <div className="w-4 h-4 sm:w-5 sm:h-5 rounded-full bg-[var(--bg-input)] animate-pulse" />}
               <span className="text-base sm:text-xl font-bold text-[var(--text-main)] leading-tight">
                 {hasData ? getChronotypeLabel(dna.chronotype) : t('stats.calibrating')}
               </span>
             </div>
           </div>
-          <p className="text-[11px] sm:text-xs text-[var(--text-muted)]">{hasData ? t('stats.peak') : t('stats.pending')}</p>
+          {hasData ? (
+            <div className="flex flex-wrap items-center gap-1.5 mt-1">
+              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-violet-500/12 text-violet-400 border border-violet-500/25">
+                {getLearningStyleLabel(dna.learningStyle)}
+              </span>
+              <span className="text-[10px] font-mono text-[var(--text-muted)]">
+                {t('stats.memoryHealthShort')} {dna.memoryHealth}%
+              </span>
+            </div>
+          ) : (
+            <p className="text-[11px] sm:text-xs text-[var(--text-muted)]">{t('stats.pending')}</p>
+          )}
+        </div>
+
+        <div className="bg-[var(--bg-card)] p-4 sm:p-6 rounded-xl border border-[var(--border)] shadow-sm flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-1.5 sm:mb-2">
+              <span className="flex items-center gap-1.5 sm:gap-2 font-medium text-[var(--text-muted)] text-[10px] sm:text-xs uppercase tracking-wider">
+                <Battery size={13} /> {t('stats.burnout')}
+              </span>
+              {hasData && (
+                <span className="text-[10px] font-mono text-[var(--text-muted)]">
+                  {t('stats.energyShort')} <strong className="text-[var(--text-main)]">{dna.metrics.energy}%</strong>
+                </span>
+              )}
+            </div>
+            <div className="flex items-baseline justify-between gap-2 mb-1">
+              <div className={`text-base sm:text-xl font-bold ${hasData ? getBurnoutColor() : 'text-[var(--text-muted)]'}`}>
+                {hasData ? getBurnoutLabel(dna.burnoutRisk) : t('stats.stable')}
+              </div>
+              {hasData && typeof dna.burnoutScore === 'number' && (
+                <span className="text-xs font-mono font-bold text-[var(--text-muted)]">
+                  {dna.burnoutScore}%
+                </span>
+              )}
+            </div>
+          </div>
+          <div className="mt-2 space-y-1.5">
+            <div className="w-full bg-[var(--bg-input)] h-1.5 rounded-full overflow-hidden">
+              <div
+                className={`h-1.5 rounded-full transition-all duration-700 ${hasData ? getBurnoutColor().replace('text-', 'bg-') : 'bg-emerald-500'}`}
+                style={{ width: hasData ? getBurnoutWidth() : '6%' }}
+              />
+            </div>
+            {hasData && (
+              <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-muted)] leading-tight">
+                <span className="truncate">{getBurnoutAdvice(dna.burnoutRisk)}</span>
+                {(dna.fatigueDays || 0) >= 3 && (
+                  <span className="shrink-0 font-mono text-amber-400">
+                    {dna.fatigueDays} {t('stats.heavyDaysLabel')}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="bg-[var(--bg-card)] p-4 sm:p-6 rounded-xl border border-[var(--border)] shadow-sm flex flex-col justify-between">
           <div>
             <div className="flex items-center gap-1.5 sm:gap-2 mb-1.5 sm:mb-2 font-medium text-[var(--text-muted)] text-[10px] sm:text-xs uppercase tracking-wider">
-              <Battery size={13} /> {t('stats.burnout')}
+              <Target size={13} /> {dna.averageSessionDuration > 0 ? t('stats.focusSpan') : t('stats.activeRecallVolume')}
             </div>
-            <div className={`text-base sm:text-xl font-bold mb-1 ${hasData ? getBurnoutColor() : 'text-[var(--text-muted)]'}`}>
-              {hasData ? getBurnoutLabel(dna.burnoutRisk) : t('stats.stable')}
+            <div className={`text-base sm:text-xl font-bold ${dna.averageSessionDuration > 0 ? getFocusColor(dna.averageSessionDuration) : 'text-[var(--text-main)]'}`}>
+              {dna.averageSessionDuration > 0
+                ? `${dna.averageSessionDuration} ${t('settings.minutes')}`
+                : flashcardStats.totalReviews > 0
+                  ? `${flashcardStats.totalReviews} ${t('stats.heatmap.flashcardsShort')}`
+                  : simulatedExams.length > 0
+                    ? `${simulatedExams.length} ${t('stats.examsUnit')}`
+                    : '--'}
             </div>
           </div>
-          <div className="w-full bg-[var(--bg-input)] h-1.5 rounded-full mt-2 overflow-hidden">
-            <div className={`h-1.5 rounded-full transition-all duration-700 ${hasData ? getBurnoutColor().replace('text-', 'bg-') : 'bg-emerald-500'}`} style={{ width: hasData ? getBurnoutWidth() : '5%' }} />
-          </div>
-        </div>
-
-        <div className="bg-[var(--bg-card)] p-4 sm:p-6 rounded-xl border border-[var(--border)] shadow-sm flex flex-col justify-between">
-          <div className="flex items-center gap-1.5 sm:gap-2 mb-1.5 sm:mb-2 font-medium text-[var(--text-muted)] text-[10px] sm:text-xs uppercase tracking-wider">
-            <Target size={13} /> {t('stats.focusSpan')}
-          </div>
-          <div className={`text-base sm:text-xl font-bold ${hasData ? getFocusColor(dna.averageSessionDuration) : 'text-[var(--text-main)]'}`}>
-            {hasData ? `${dna.averageSessionDuration} ${t('settings.minutes')}` : '--'}
-          </div>
+          {hasData && (
+            <div className="text-[10px] text-[var(--text-muted)] font-mono mt-2 truncate">
+              {[
+                completedSessions.length > 0 ? `${completedSessions.length} ${t('stats.sessions').toLowerCase()}` : null,
+                flashcardStats.totalReviews > 0 ? `${flashcardStats.totalReviews} ${t('stats.heatmap.flashcardsShort')}` : null,
+                simulatedExams.length > 0 ? `${simulatedExams.length} ${t('stats.examsUnit')}` : null
+              ].filter(Boolean).join(' · ')}
+            </div>
+          )}
         </div>
 
         <div className="bg-[var(--bg-card)] p-4 sm:p-6 rounded-xl border border-[var(--border)] shadow-sm flex flex-col justify-between relative overflow-hidden">
@@ -1080,24 +1287,24 @@ const Stats = () => {
                 {t('stats.noData')}
               </div>
             ) : (
-              methodStats.slice(0, 5).map((m, i) => (
-                <div key={i} className="group">
+              methodStats.slice(0, 6).map((m) => (
+                <div key={m.key} className="group">
                   <div className="flex justify-between items-center mb-1">
-                    <div className="flex items-center gap-2">
-                      {getMethodIcon(m.name)}
-                      <span className="font-bold text-sm text-[var(--text-main)]">{m.name}</span>
+                    <div className="flex items-center gap-2 min-w-0">
+                      {getMethodIcon(m.key)}
+                      <span className="font-bold text-sm text-[var(--text-main)] truncate">{m.name}</span>
                     </div>
-                    <span className="text-xs font-mono text-[var(--text-muted)]">{m.count} {t('stats.sessions')}</span>
+                    <span className="text-xs font-mono text-[var(--text-muted)] shrink-0">{m.countLabel}</span>
                   </div>
 
                   <div className="relative h-8 bg-[var(--bg-input)] rounded-lg overflow-hidden border border-[var(--border)] flex items-center px-3">
                     <div
                       className="absolute left-0 top-0 h-full bg-gradient-to-r from-violet-500/10 to-violet-500/20 transition-all duration-1000"
-                      style={{ width: `${(parseFloat(m.avgEff) / 10) * 100}%` }}
+                      style={{ width: `${Math.max(4, Math.min(100, m.barPct))}%` }}
                     />
                     <div className="relative z-10 flex justify-between w-full text-xs">
-                      <span className="text-[var(--text-muted)] font-medium">{t('stats.efficiency')} {t('stats.rating')}</span>
-                      <span className="font-bold text-violet-500">{m.avgEff}/10</span>
+                      <span className="text-[var(--text-muted)] font-medium">{m.metricLabel}</span>
+                      <span className="font-bold text-violet-500">{m.valueLabel}</span>
                     </div>
                   </div>
                 </div>

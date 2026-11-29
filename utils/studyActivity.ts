@@ -11,7 +11,7 @@ export interface DailyStudyActivity {
   tasksCompleted: number;
   /** Weighted intensity score used for heatmap level (0..4) */
   score: number;
-  /** Real active study minutes (Focus timer + Simulated exams) — never inflated by tasks */
+  /** Real active study minutes (Focus timer + Simulated exams + est. Flashcard active recall ~0.75 min/card) — never inflated by tasks */
   realStudyMins: number;
   level: 0 | 1 | 2 | 3 | 4;
 }
@@ -117,7 +117,11 @@ export function aggregateDailyStudyActivity(params: {
       entry.flashcardsReviewed * 2 +
       entry.examMins;
 
-    entry.realStudyMins = entry.focusMins + entry.examMins;
+    // Honest active study time: Focus timer + Simulated exams + ~45 sec (0.75 min) per reviewed flashcard. Tasks NEVER add fake study hours.
+    entry.realStudyMins =
+      entry.focusMins +
+      entry.examMins +
+      Math.round(entry.flashcardsReviewed * 0.75);
 
     if (includeTasks && entry.tasksCompleted > 0) {
       if (activeScore === 0) {

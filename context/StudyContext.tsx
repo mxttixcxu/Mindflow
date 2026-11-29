@@ -325,7 +325,7 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       totalStudyMinutes: 0, averageGrade: 0, streak: 0,
       dna: {
           chronotype: 'Undetermined', averageSessionDuration: 0, learningStyle: 'Mixed',
-          burnoutRisk: 'Low', memoryHealth: 100,
+          burnoutRisk: 'Low', burnoutScore: 0, todayLoadMinutes: 0, fatigueDays: 0, memoryHealth: 100,
           metrics: { attention: 50, memory: 50, energy: 50, consistency: 50, efficiency: 50 }
       }
   });
@@ -919,10 +919,16 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
       const completedSessions = sessions.filter(s => s.completed);
       const totalSessions = completedSessions.length;
-      const totalMinutes = completedSessions.reduce((acc, s) => acc + (Number(s.durationMinutes) || 0), 0);
-      const lastTs = completedSessions.length > 0 ? Math.max(...completedSessions.map(s => s.timestamp || 0)) : 0;
+      const focusOnlyMinutes = completedSessions.reduce((acc, s) => acc + (Number(s.durationMinutes) || 0), 0);
+      const lastSessionTs = completedSessions.length > 0 ? Math.max(...completedSessions.map(s => s.timestamp || 0)) : 0;
 
-      // Streak Calculation (includes Focus Sessions, Flashcards SM-2, Simulated Exams & Completed Tasks)
+      const simulatedExams = tests.filter(t => t.type === 'simulation');
+      const allCards = decks.flatMap(d => d.cards || []);
+      const reviewedCards = allCards.filter(
+          c => (Array.isArray(c.reviewDates) && c.reviewDates.length > 0) || Boolean(c.lastReviewedAt)
+      );
+
+      // Unified Daily Activity Map (Focus Sessions + Flashcards SM-2 + Simulated Exams + Balanced Tasks)
       const activityMap = aggregateDailyStudyActivity({
           sessions,
           decks,
@@ -933,6 +939,16 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       const today = getLocalDate();
       const yesterday = addDaysToLocalDate(today, -1);
 
+      let totalFlashcardReviews = 0;
+      let totalActiveStudyMinutes = 0;
+      activityMap.forEach(entry => {
+          totalFlashcardReviews += entry.flashcardsReviewed;
+          totalActiveStudyMinutes += entry.realStudyMins;
+      });
+      // Fallback ensure focusOnlyMinutes is always included
+      const totalMinutes = Math.max(focusOnlyMinutes, totalActiveStudyMinutes);
+
+      // Streak Calculation
       const uniqueDates = Array.from(activityMap.values())
           .filter(d => d.score > 0 && d.date <= today)
           .map(d => d.date)
@@ -940,154 +956,309 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       let streak = 0;
 
       const lastDate = uniqueDates[uniqueDates.length - 1];
-      
       if (lastDate && (lastDate === today || lastDate === yesterday)) {
           streak = 1;
           for (let i = uniqueDates.length - 1; i > 0; i--) {
               const current = new Date(uniqueDates[i] as string);
-              const prev = new Date(uniqueDates[i-1] as string);
+              const prev = new Date(uniqueDates[i - 1] as string);
               const diffTime = Math.abs(current.getTime() - prev.getTime());
-              const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24)); 
-              
+              const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24));
               if (diffDays === 1) streak++;
               else break;
           }
       }
 
-      // --- DYNAMIC BURNOUT & ENERGY SIMULATION ---
+      // --- DYNAMIC MULTI-MODAL BURNOUT & ENERGY SIMULATION ---
       const todaySessions = completedSessions.filter(s => s.date === today);
       const sortedSessions = [...todaySessions].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
-      
-      let currentLoad = 0;
+
+      let sessionLoad = 0;
       let lastEnd = 0;
+      let lateNightStrain = 0;
 
       sortedSessions.forEach(s => {
           const duration = Number(s.durationMinutes) || 0;
           const finish = s.timestamp || 0;
-          const start = finish - (duration * 60 * 1000); 
-          
+          const start = finish - (duration * 60 * 1000);
+
+          if (finish > 0) {
+              const hr = new Date(finish).getHours();
+              if (hr >= 23 || hr < 5) lateNightStrain = Math.max(lateNightStrain, 15);
+          }
+
           if (lastEnd > 0 && start > lastEnd) {
               const gapMins = (start - lastEnd) / (1000 * 60);
-              const recovery = gapMins * 1.25;
-              currentLoad = Math.max(0, currentLoad - recovery);
+              const recovery = gapMins * 1.15;
+              sessionLoad = Math.max(0, sessionLoad - recovery);
           }
-          
-          const effectiveDuration = Math.min(duration, 180); 
-          currentLoad += effectiveDuration;
+
+          const effectiveDuration = Math.min(duration, 180);
+          sessionLoad += effectiveDuration;
           lastEnd = finish;
       });
 
       if (lastEnd > 0) {
           const gapSinceLast = Math.max(0, (now - lastEnd) / (1000 * 60));
-          const recovery = gapSinceLast * 1.25;
-          currentLoad = Math.max(0, currentLoad - recovery);
+          const recovery = gapSinceLast * 1.15;
+          sessionLoad = Math.max(0, sessionLoad - recovery);
       }
 
-      let burnoutRisk: StudyDNA['burnoutRisk'] = 'Low';
-      if (currentLoad >= 300) burnoutRisk = 'Critical';
-      else if (currentLoad >= 180) burnoutRisk = 'High';
-      else if (currentLoad >= 90) burnoutRisk = 'Moderate';
-
-      let computedEnergy = 100 - (currentLoad * 0.3) + (streak * 2);
-      computedEnergy = Math.max(5, Math.min(100, computedEnergy));
-
-      // MEMORY DECAY (also refreshed by Flashcard reviews)
+      // Today's Flashcards & Simulated Exams cognitive load (with natural time-decay recovery)
+      const todayActivity = activityMap.get(today);
       let latestFlashcardTs = 0;
-      decks.forEach(d => d.cards.forEach(c => {
-          if (c.lastReviewedAt && c.lastReviewedAt > latestFlashcardTs) latestFlashcardTs = c.lastReviewedAt;
-      }));
-      const effectiveLastTs = Math.max(lastTs, latestFlashcardTs);
+      let latestTodayFlashcardTs = 0;
+      const startOfTodayTs = new Date(`${today}T00:00:00`).getTime();
+
+      allCards.forEach(c => {
+          if (c.lastReviewedAt && c.lastReviewedAt > latestFlashcardTs) {
+              latestFlashcardTs = c.lastReviewedAt;
+          }
+          if (c.lastReviewedAt && c.lastReviewedAt >= startOfTodayTs && c.lastReviewedAt > latestTodayFlashcardTs) {
+              latestTodayFlashcardTs = c.lastReviewedAt;
+          }
+      });
+
+      if (latestTodayFlashcardTs > 0) {
+          const hr = new Date(latestTodayFlashcardTs).getHours();
+          if (hr >= 23 || hr < 5) lateNightStrain = Math.max(lateNightStrain, 12);
+      }
+
+      const todayFlashcards = todayActivity?.flashcardsReviewed || 0;
+      const hoursSinceLastCardToday = latestTodayFlashcardTs > 0
+          ? Math.max(0, (now - latestTodayFlashcardTs) / (1000 * 60 * 60))
+          : 0;
+      const flashcardDecay = Math.max(0.35, 1 - hoursSinceLastCardToday * 0.12);
+      const flashcardLoad = todayFlashcards * 1.5 * flashcardDecay;
+
+      const todaySimExams = simulatedExams.filter(ex => ex.date === today);
+      let latestExamTs = 0;
+      todaySimExams.forEach(ex => {
+          if (ex.completedAt && ex.completedAt > latestExamTs) latestExamTs = ex.completedAt;
+      });
+      if (latestExamTs > 0) {
+          const hr = new Date(latestExamTs).getHours();
+          if (hr >= 23 || hr < 5) lateNightStrain = Math.max(lateNightStrain, 15);
+      }
+      const hoursSinceLastExamToday = latestExamTs > 0
+          ? Math.max(0, (now - latestExamTs) / (1000 * 60 * 60))
+          : 0;
+      const examDecay = Math.max(0.4, 1 - hoursSinceLastExamToday * 0.12);
+      const examLoad = (todayActivity?.examMins || 0) * 1.25 * examDecay;
+
+      const taskFrictionLoad = Math.min(18, (todayActivity?.tasksCompleted || 0) * 3);
+      const todayLoad = sessionLoad + flashcardLoad + examLoad + taskFrictionLoad;
+
+      // Multi-day cumulative fatigue over last 7 days
+      let heavyDaysLast7 = 0;
+      let activeDaysLast7 = 0;
+      for (let i = 0; i < 7; i++) {
+          const dStr = addDaysToLocalDate(today, -i);
+          const dAct = activityMap.get(dStr);
+          if (dAct && dAct.score >= 60) activeDaysLast7++;
+          if (dAct && (dAct.realStudyMins >= 150 || dAct.score >= 165)) heavyDaysLast7++;
+      }
+      const noRestWeekPenalty = activeDaysLast7 >= 7 && heavyDaysLast7 >= 2 ? 15 : 0;
+      const multiDayFatigue = Math.min(
+          55,
+          (heavyDaysLast7 >= 3 ? (heavyDaysLast7 - 2) * 14 : 0) + noRestWeekPenalty
+      );
+
+      const effectiveLoad = Math.round(todayLoad + multiDayFatigue + lateNightStrain);
+      const burnoutScore = Math.min(100, Math.round((effectiveLoad / 280) * 100));
+
+      let burnoutRisk: StudyDNA['burnoutRisk'] = 'Low';
+      if (burnoutScore >= 82) burnoutRisk = 'Critical';
+      else if (burnoutScore >= 60) burnoutRisk = 'High';
+      else if (burnoutScore >= 35) burnoutRisk = 'Moderate';
+
+      let computedEnergy = Math.round(100 - (burnoutScore * 0.72) + Math.min(12, streak * 1.5));
+      computedEnergy = Math.max(10, Math.min(100, computedEnergy));
+
+      // MEMORY DECAY (refreshed by Focus sessions, Flashcards & Simulated Exams)
+      const latestAnyExamTs = simulatedExams.reduce((mx, ex) => Math.max(mx, ex.completedAt || 0), 0);
+      const effectiveLastTs = Math.max(lastSessionTs, latestFlashcardTs, latestAnyExamTs);
       const hoursSinceLastActivity = effectiveLastTs > 0 ? Math.max(0, (now - effectiveLastTs) / (1000 * 60 * 60)) : 0;
+      const hasActiveStudy = totalSessions > 0 || totalFlashcardReviews > 0 || simulatedExams.length > 0;
       let memoryHealth = 100;
-      if (completedSessions.length > 0 || latestFlashcardTs > 0) {
-          memoryHealth = Math.max(0, 100 - (hoursSinceLastActivity * 2)); 
-          if (streak > 5) memoryHealth += 20;
+      if (hasActiveStudy) {
+          memoryHealth = Math.max(15, 100 - (hoursSinceLastActivity * 1.8));
+          if (streak >= 5) memoryHealth += 15;
           memoryHealth = Math.min(100, memoryHealth);
       }
 
+      // TASK DISCIPLINE
       const relevantTasks = tasks.filter(t => {
-          if (t.completed) return true; 
-          if (!t.date || t.date === 'null') return true; 
-          return t.date <= today; 
+          if (t.completed) return true;
+          if (!t.date || t.date === 'null') return true;
+          return t.date <= today;
       });
-
       const completedTasksCount = relevantTasks.filter(t => t.completed).length;
       const totalTasks = relevantTasks.length;
-      
-      const taskRatio = totalTasks > 0 ? (completedTasksCount / totalTasks) * 100 : (totalSessions > 0 ? 80 : 0);
+
+      const taskRatio = totalTasks > 0
+          ? (completedTasksCount / totalTasks) * 100
+          : (hasActiveStudy ? 80 : 0);
       const streakBonus = Math.min(20, streak * 5);
       let disciplineScore = Math.round((taskRatio * 0.8) + streakBonus);
       disciplineScore = Math.min(100, disciplineScore);
 
-      // GRADE CALCULATION
+      // REAL EXAM WEIGHTED GRADE CALCULATION
       const gradedTests = tests.filter(t => ((t.grade !== undefined && t.grade !== null) || t.cumLaude) && t.type !== 'simulation');
-      
       let weightedSum = 0;
       let totalWeights = 0;
       let highGradesCount = 0;
-      
+
       gradedTests.forEach(t => {
           const max = Number(t.maxScore) && Number(t.maxScore) > 0 ? Number(t.maxScore) : 30;
           let gradeVal = 0;
-
-          if (t.cumLaude) {
-              gradeVal = max;
-          } else if (t.grade !== undefined && t.grade !== null) {
-              gradeVal = Number(t.grade);
-          }
+          if (t.cumLaude) gradeVal = max;
+          else if (t.grade !== undefined && t.grade !== null) gradeVal = Number(t.grade);
 
           const normalizedGrade = (gradeVal / max) * 30;
           if (normalizedGrade >= 25) highGradesCount++;
 
-          const weight = Number(t.cfu) || 6; 
+          const weight = Number(t.cfu) || 6;
           weightedSum += normalizedGrade * weight;
           totalWeights += weight;
       });
-
       const averageGrade = totalWeights > 0 ? weightedSum / totalWeights : 0;
 
-      // EFFICIENCY CALCULATION
-      const avgEfficiencyRating = totalSessions > 0 
-          ? completedSessions.reduce((acc, s) => acc + (s.postSession?.efficiencyRating || 0), 0) / totalSessions
+      // SIMULATED EXAM AVERAGE
+      const gradedSims = simulatedExams.filter(s => s.grade !== undefined && s.grade !== null && !isNaN(Number(s.grade)));
+      const avgSimScorePct = gradedSims.length > 0
+          ? (gradedSims.reduce((acc, s) => acc + ((Number(s.grade) / (Number(s.maxScore) || 30)) * 100), 0) / gradedSims.length)
+          : null;
+
+      // SM-2 FLASHCARD RETENTION & MASTERY SCORE
+      let flashcardRetentionPct: number | null = null;
+      if (reviewedCards.length > 0) {
+          const avgEase = reviewedCards.reduce((acc, c) => acc + (Number(c.easeFactor) || 2.5), 0) / reviewedCards.length;
+          const masteredRatio = reviewedCards.filter(c => (c.repetitions || 0) >= 2).length / reviewedCards.length;
+          const easeNormalized = Math.max(0, Math.min(1, (avgEase - 1.3) / 1.4));
+          flashcardRetentionPct = Math.round(Math.min(100, easeNormalized * 65 + masteredRatio * 35));
+      }
+
+      // 5 DISTINCT RADAR METRICS
+      // 1. Attention (distraction-free focus stamina + active recall focus)
+      let attentionMetric = 0;
+      if (totalSessions > 0) {
+          const avgDistractions = completedSessions.reduce((acc, s) => acc + (s.distractions?.length || 0), 0) / totalSessions;
+          const distractionFreeScore = Math.max(30, 100 - avgDistractions * 14);
+          const avgDur = focusOnlyMinutes / totalSessions;
+          const staminaScore = Math.min(100, Math.round((avgDur / 45) * 100));
+          attentionMetric = Math.round(distractionFreeScore * 0.6 + staminaScore * 0.4);
+      } else if (hasActiveStudy) {
+          const activeDaysCount = Math.max(1, Array.from(activityMap.values()).filter(d => d.flashcardsReviewed > 0 || d.simulatedExams > 0).length);
+          const avgRecallPerDay = (totalFlashcardReviews * 2 + simulatedExams.length * 25) / activeDaysCount;
+          attentionMetric = Math.round(Math.max(48, Math.min(92, 42 + avgRecallPerDay * 0.55)));
+      }
+
+      // 2. Memory (blends SM-2 Flashcard Retention + Simulated Exams + Real Grades + Recency)
+      const memSignals: { val: number; w: number }[] = [];
+      if (flashcardRetentionPct !== null) memSignals.push({ val: flashcardRetentionPct, w: 0.45 });
+      if (avgSimScorePct !== null) memSignals.push({ val: Math.min(100, avgSimScorePct), w: 0.30 });
+      if (gradedTests.length > 0) memSignals.push({ val: Math.min(100, (averageGrade / 30) * 100), w: 0.35 });
+      if (hasActiveStudy) memSignals.push({ val: memoryHealth, w: 0.25 });
+
+      const memoryMetric = memSignals.length > 0
+          ? Math.round(
+              memSignals.reduce((acc, s) => acc + s.val * s.w, 0) /
+              memSignals.reduce((acc, s) => acc + s.w, 0)
+            )
+          : 50;
+
+      // 3. Consistency (14-day active ratio + current streak)
+      let activeDaysLast14 = 0;
+      for (let i = 0; i < 14; i++) {
+          const dStr = addDaysToLocalDate(today, -i);
+          const dAct = activityMap.get(dStr);
+          if (dAct && dAct.score > 0) activeDaysLast14++;
+      }
+      const consistencyMetric = Math.min(100, Math.round((activeDaysLast14 / 14) * 70 + Math.min(30, streak * 4)));
+
+      // 4. Efficiency (Focus ratings + Simulated exam performance + Flashcard retention + Task execution)
+      const ratedSessions = completedSessions.filter(s => (s.postSession?.efficiencyRating || 0) > 0);
+      const effSignals: { val: number; w: number }[] = [];
+      if (ratedSessions.length > 0) {
+          const avgRating = ratedSessions.reduce((acc, s) => acc + (s.postSession?.efficiencyRating || 0), 0) / ratedSessions.length;
+          effSignals.push({ val: avgRating * 10, w: 0.5 });
+      }
+      if (avgSimScorePct !== null) effSignals.push({ val: Math.min(100, avgSimScorePct), w: 0.3 });
+      if (flashcardRetentionPct !== null) effSignals.push({ val: flashcardRetentionPct, w: 0.25 });
+      if (totalTasks > 0) effSignals.push({ val: taskRatio, w: effSignals.length === 0 ? 0.6 : 0.15 });
+
+      const efficiencyScore = effSignals.length > 0
+          ? Math.round(
+              effSignals.reduce((acc, s) => acc + s.val * s.w, 0) /
+              effSignals.reduce((acc, s) => acc + s.w, 0)
+            )
           : 0;
-      const efficiencyScore = Math.round(avgEfficiencyRating * 10); 
+
+      // CHRONOTYPE (uses ALL timestamped study activity: Focus Sessions, Flashcards & Simulated Exams)
+      const allStudyTimestamps: number[] = [];
+      completedSessions.forEach(s => { if (s.timestamp) allStudyTimestamps.push(s.timestamp); });
+      allCards.forEach(c => { if (c.lastReviewedAt) allStudyTimestamps.push(c.lastReviewedAt); });
+      simulatedExams.forEach(ex => { if (ex.completedAt) allStudyTimestamps.push(ex.completedAt); });
+
+      let chronotype: StudyDNA['chronotype'] = 'Undetermined';
+      if (allStudyTimestamps.length >= 2) {
+          let morning = 0;
+          let afternoon = 0;
+          let night = 0;
+          allStudyTimestamps.forEach(ts => {
+              const h = new Date(ts).getHours();
+              if (h >= 5 && h < 12) morning++;
+              else if (h >= 12 && h < 19) afternoon++;
+              else night++;
+          });
+          const totalTs = allStudyTimestamps.length;
+          if (morning / totalTs >= 0.45) chronotype = 'Morning Lark';
+          else if (night / totalTs >= 0.45) chronotype = 'Night Owl';
+          else if (afternoon / totalTs >= 0.45) chronotype = 'Afternoon Power';
+          else chronotype = 'Flexible';
+      } else if (hasActiveStudy) {
+          chronotype = 'Flexible';
+      }
+
+      // LEARNING STYLE (inferred from Focus vs Flashcards vs Simulated Exams mix)
+      const focusWeight = totalSessions * 20;
+      const flashWeight = totalFlashcardReviews * 2;
+      const examWeight = simulatedExams.length * 25;
+      const totalStyleWeight = focusWeight + flashWeight + examWeight;
+      let learningStyle: StudyDNA['learningStyle'] = 'Mixed';
+      if (totalStyleWeight > 0) {
+          const fShare = focusWeight / totalStyleWeight;
+          const cShare = flashWeight / totalStyleWeight;
+          const eShare = examWeight / totalStyleWeight;
+          const strongPillars = [fShare, cShare, eShare].filter(sh => sh >= 0.25).length;
+          if (strongPillars >= 2) learningStyle = 'Multimodal';
+          else if (cShare >= fShare && cShare >= eShare) learningStyle = 'Active Recall';
+          else if (eShare >= fShare && eShare >= cShare) learningStyle = 'Exam Strategist';
+          else learningStyle = 'Deep Focus';
+      }
 
       const dna: StudyDNA = {
-          chronotype: 'Undetermined',
-          averageSessionDuration: totalSessions > 0 ? Math.round(totalMinutes / totalSessions) : 0,
-          learningStyle: 'Mixed',
-          burnoutRisk: burnoutRisk,
+          chronotype,
+          averageSessionDuration: totalSessions > 0 ? Math.round(focusOnlyMinutes / totalSessions) : 0,
+          learningStyle,
+          burnoutRisk,
+          burnoutScore,
+          todayLoadMinutes: Math.round(todayLoad),
+          fatigueDays: heavyDaysLast7,
           memoryHealth: Math.round(memoryHealth),
           metrics: {
-              attention: Math.min(100, efficiencyScore),
-              memory: Math.min(100, (gradedTests.length > 0 ? (averageGrade / 30) * 100 : 70)),
+              attention: Math.min(100, attentionMetric),
+              memory: Math.min(100, memoryMetric),
               energy: Math.round(computedEnergy),
-              consistency: Math.min(100, streak * 10 + (totalSessions > 0 ? 50 : 0)),
-              efficiency: efficiencyScore
+              consistency: consistencyMetric,
+              efficiency: Math.min(100, efficiencyScore)
           }
       };
 
-      const morningSessions = completedSessions.filter(s => {
-          if (!s.timestamp) return false;
-          const h = new Date(s.timestamp).getHours();
-          return h >= 5 && h < 12;
-      }).length;
-      const nightSessions = completedSessions.filter(s => {
-          if (!s.timestamp) return false;
-          const h = new Date(s.timestamp).getHours();
-          return h >= 21 || h < 4;
-      }).length;
-
-      if (totalSessions > 5) {
-          if (morningSessions > totalSessions * 0.4) dna.chronotype = 'Morning Lark';
-          else if (nightSessions > totalSessions * 0.4) dna.chronotype = 'Night Owl';
-          else dna.chronotype = 'Afternoon Power';
-      }
-
       setStats({
-          focusScore: Math.min(100, Math.round(dna.averageSessionDuration / 45 * 100)),
+          focusScore: dna.metrics.attention,
           disciplineScore,
-          efficiencyScore, 
+          efficiencyScore: dna.metrics.efficiency,
           dedicationScore: Math.min(100, totalMinutes / 60),
           totalStudyMinutes: totalMinutes,
           averageGrade,

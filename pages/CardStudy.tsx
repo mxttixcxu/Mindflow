@@ -657,7 +657,8 @@ const CardStudy = () => {
         cfu: 2,
         readiness: 10,
         type: 'simulation',
-        durationMinutes: elapsedMins
+        durationMinutes: elapsedMins,
+        completedAt: Date.now()
       });
 
       let xp = 20;
