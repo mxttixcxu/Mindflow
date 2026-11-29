@@ -18,7 +18,8 @@ import {
   categorizeMedia,
   normalizeYouTubeUrl,
   formatFileSize,
-  fileToBase64
+  fileToBase64,
+  extractDroppedFiles
 } from '../../utils/mediaFiles';
 import { VaultDocument } from '../../types';
 import VaultPickerModal, { resolveVaultDocumentForAI } from '../VaultPickerModal';
@@ -817,10 +818,11 @@ const OralExamView: React.FC<OralExamViewProps> = ({
               onClick={() => setupFileInputRef.current?.click()}
               onDragOver={e => { e.preventDefault(); setIsDragging(true); }}
               onDragLeave={() => setIsDragging(false)}
-              onDrop={e => {
+              onDrop={async e => {
                 e.preventDefault();
                 setIsDragging(false);
-                if (e.dataTransfer.files?.length) handleAddLocalFiles(e.dataTransfer.files, 'exam');
+                const dropped = await extractDroppedFiles(e.dataTransfer);
+                if (dropped.length) handleAddLocalFiles(dropped, 'exam');
               }}
               className={`rounded-2xl border-2 border-dashed p-4 sm:p-5 text-center cursor-pointer transition-all ${
                 isDragging

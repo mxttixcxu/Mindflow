@@ -13,7 +13,14 @@ import {
   FlashcardCoverageDepth,
   FlashcardProgressEvent
 } from '../services/geminiService';
-import { ORAL_MEDIA_ACCEPT, inferMediaMimeType, fileToBase64 } from '../utils/mediaFiles';
+import {
+  ORAL_MEDIA_ACCEPT,
+  inferMediaMimeType,
+  fileToBase64,
+  categorizeMedia,
+  formatFileSize,
+  extractDroppedFiles
+} from '../utils/mediaFiles';
 import {
   createFlashcard,
   isCardDue,
@@ -37,7 +44,8 @@ import {
   FileQuestion, FileText, PenLine, BookOpen, Target, AlertCircle, ArrowRight, Check,
   Plus, Trash2, Edit2, Download, FolderOpen, Search, Clock, ArrowLeft, Play, Save,
   Volume2, VolumeX, Headphones, Mic, FolderArchive, Image as ImageIcon, Keyboard,
-  History, ShieldAlert, Shuffle, Car, Loader2, MessageSquare, Code2, Copy
+  History, ShieldAlert, Shuffle, Car, Loader2, MessageSquare, Code2, Copy,
+  Film, Music, FileSpreadsheet, FolderPlus
 } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
 import {
@@ -58,6 +66,25 @@ interface QueueEntry {
   deckId: string | null;
   cardId: string;
 }
+
+interface UploadedStudyFile {
+  id: string;
+  base64?: string;
+  uri?: string;
+  mimeType: string;
+  name: string;
+  sizeBytes?: number;
+}
+
+const renderStudyMediaIcon = (mimeType: string, size = 14) => {
+  const kind = categorizeMedia(mimeType);
+  if (kind === 'image') return <ImageIcon size={size} className="shrink-0 text-blue-400" />;
+  if (kind === 'video') return <Film size={size} className="shrink-0 text-purple-400" />;
+  if (kind === 'audio') return <Music size={size} className="shrink-0 text-emerald-400" />;
+  if (kind === 'office') return <FileSpreadsheet size={size} className="shrink-0 text-cyan-400" />;
+  if (kind === 'text') return <Code2 size={size} className="shrink-0 text-indigo-400" />;
+  return <FileText size={size} className="shrink-0 text-violet-400" />;
+};
 
 const CardStudy = () => {
   const {
@@ -150,7 +177,10 @@ const CardStudy = () => {
   // Topic / Files States
   const [topicFocus, setTopicFocus] = useState<string>('');
   const [textNotes, setTextNotes] = useState<string>('');
-  const [uploadedFiles, setUploadedFiles] = useState<{ base64?: string; uri?: string; mimeType: string; name: string }[]>([]);
+  const [uploadedFiles, setUploadedFiles] = useState<UploadedStudyFile[]>([]);
+  const [isUploadingFiles, setIsUploadingFiles] = useState(false);
+  const [uploadProgressLabel, setUploadProgressLabel] = useState('');
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
 
   // Generation Options & Progress
   const [isLoading, setIsLoading] = useState(false);
@@ -160,6 +190,10 @@ const CardStudy = () => {
   const [cardStyle, setCardStyle] = useState<'standard' | 'cloze'>('standard');
   const [genProgress, setGenProgress] = useState<FlashcardProgressEvent | null>(null);
   const [showExpandPanel, setShowExpandPanel] = useState(false);
+  const [expandStagedFiles, setExpandStagedFiles] = useState<UploadedStudyFile[]>([]);
+  const [expandStagedVaultDocs, setExpandStagedVaultDocs] = useState<VaultDocument[]>([]);
+  const [isUploadingExpand, setIsUploadingExpand] = useState(false);
+  const [isDraggingExpand, setIsDraggingExpand] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const selectionFileInputRef = useRef<HTMLInputElement>(null);
@@ -430,45 +464,141 @@ const CardStudy = () => {
     e.target.value = '';
   };
 
-  const readFilesToUploads = async (files: File[]) => {
-    const newUploads: { base64?: string; uri?: string; mimeType: string; name: string }[] = [];
-    for (const file of files) {
+  const readFilesToUploads = async (
+    files: File[],
+    existingInlineBytes = 0,
+    onProgress?: (label: string) => void
+  ): Promise<UploadedStudyFile[]> => {
+    const newUploads: UploadedStudyFile[] = [];
+    let runningInlineBytes = existingInlineBytes;
+
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
       const mimeType = inferMediaMimeType(file.name, file.type);
-      const isHeavyOrVideo = mimeType.startsWith('video/') || file.size > 12 * 1024 * 1024;
-      if (isHeavyOrVideo) {
+      const mustUseGeminiFilesApi =
+        mimeType.startsWith('video/') ||
+        mimeType.startsWith('audio/') ||
+        file.size > 8 * 1024 * 1024 ||
+        runningInlineBytes + file.size > 14 * 1024 * 1024;
+
+      if (mustUseGeminiFilesApi) {
         if (file.size > 200 * 1024 * 1024) {
           throw new Error(`${file.name}: max 200 MB`);
         }
+        onProgress?.(
+          isIt
+            ? `Caricamento su Gemini (${i + 1}/${files.length}): ${file.name}...`
+            : `Uploading to Gemini (${i + 1}/${files.length}): ${file.name}...`
+        );
         const uploaded = await uploadFileRawToGemini(file, { mimeType });
-        newUploads.push({ uri: uploaded.uri, mimeType: uploaded.mimeType || mimeType, name: file.name });
+        newUploads.push({
+          id: generateId(),
+          uri: uploaded.uri,
+          mimeType: uploaded.mimeType || mimeType,
+          name: file.name,
+          sizeBytes: file.size,
+        });
       } else {
+        onProgress?.(
+          isIt
+            ? `Lettura (${i + 1}/${files.length}): ${file.name}...`
+            : `Reading (${i + 1}/${files.length}): ${file.name}...`
+        );
         const base64 = await fileToBase64(file);
-        newUploads.push({ base64, mimeType, name: file.name });
+        runningInlineBytes += file.size;
+        newUploads.push({
+          id: generateId(),
+          base64,
+          mimeType,
+          name: file.name,
+          sizeBytes: file.size,
+        });
       }
     }
     return newUploads;
   };
 
+  const appendStudyFiles = async (incomingFiles: File[]) => {
+    if (!incomingFiles.length) return;
+    setError(null);
+    setIsDemo(false);
+
+    // Filter exact duplicates already staged (same name + same byte size)
+    const existingKeys = new Set(uploadedFiles.map(f => `${f.name}::${f.sizeBytes ?? ''}`));
+    const uniqueFiles = incomingFiles.filter(f => !existingKeys.has(`${f.name}::${f.size}`));
+    const skippedCount = incomingFiles.length - uniqueFiles.length;
+
+    if (uniqueFiles.length === 0) {
+      showToast(
+        isIt ? 'File già presente nella lista.' : 'File already in the list.',
+        'info'
+      );
+      return;
+    }
+
+    const existingInlineBytes = uploadedFiles.reduce(
+      (sum, f) => sum + (f.base64 ? (f.sizeBytes || Math.round(f.base64.length * 0.75)) : 0),
+      0
+    );
+
+    setIsUploadingFiles(true);
+    setUploadProgressLabel(
+      isIt
+        ? `Preparazione di ${uniqueFiles.length} ${uniqueFiles.length === 1 ? 'documento' : 'documenti'}...`
+        : `Preparing ${uniqueFiles.length} ${uniqueFiles.length === 1 ? 'file' : 'files'}...`
+    );
+    try {
+      const newUploads = await readFilesToUploads(uniqueFiles, existingInlineBytes, setUploadProgressLabel);
+      setUploadedFiles(prev => [...prev, ...newUploads]);
+      if (!topicFocus && uniqueFiles[0]?.name) {
+        setTopicFocus(uniqueFiles[0].name.replace(/\.[^/.]+$/, ''));
+      }
+      const addedMsg = isIt
+        ? `+${newUploads.length} ${newUploads.length === 1 ? 'documento aggiunto' : 'documenti aggiunti'}${skippedCount > 0 ? ` (${skippedCount} già presenti)` : ''}`
+        : `+${newUploads.length} ${newUploads.length === 1 ? 'file added' : 'files added'}${skippedCount > 0 ? ` (${skippedCount} skipped)` : ''}`;
+      showToast(addedMsg, 'success');
+    } catch (err: any) {
+      setError(err.message || (isIt ? 'Errore durante il caricamento dei file.' : 'Error processing files.'));
+    } finally {
+      setIsUploadingFiles(false);
+      setUploadProgressLabel('');
+    }
+  };
+
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    setError(null); setIsDemo(false);
-    if (e.target.files?.length) {
-      const files = Array.from(e.target.files);
-      const hasHeavy = files.some(f => f.type.startsWith('video/') || f.size > 12 * 1024 * 1024);
-      if (hasHeavy) {
-        setIsLoading(true);
-        setLoadingText(isIt ? 'Caricamento ed elaborazione video/file su Gemini...' : 'Uploading & processing media on Gemini...');
-      }
-      try {
-        const newUploads = await readFilesToUploads(files);
-        setUploadedFiles(prev => [...prev, ...newUploads]);
-        if (!topicFocus && files[0]?.name) setTopicFocus(files[0].name.replace(/\.[^/.]+$/, ''));
-        setMode('selection');
-      } catch (err: any) {
-        setError(err.message || 'Error processing files');
-      } finally {
-        if (hasHeavy) setIsLoading(false);
-      }
-      e.target.value = '';
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (files.length > 0) {
+      await appendStudyFiles(files);
+    }
+  };
+
+  const appendExpandFiles = async (incomingFiles: File[]) => {
+    if (!incomingFiles.length) return;
+    const existingKeys = new Set(expandStagedFiles.map(f => `${f.name}::${f.sizeBytes ?? ''}`));
+    const uniqueFiles = incomingFiles.filter(f => !existingKeys.has(`${f.name}::${f.size}`));
+    if (uniqueFiles.length === 0) {
+      showToast(isIt ? 'File già aggiunto.' : 'File already added.', 'info');
+      return;
+    }
+    const existingInlineBytes = expandStagedFiles.reduce(
+      (sum, f) => sum + (f.base64 ? (f.sizeBytes || Math.round(f.base64.length * 0.75)) : 0),
+      0
+    );
+    setIsUploadingExpand(true);
+    try {
+      const newUploads = await readFilesToUploads(uniqueFiles, existingInlineBytes);
+      setExpandStagedFiles(prev => [...prev, ...newUploads]);
+      showToast(
+        isIt
+          ? `+${newUploads.length} ${newUploads.length === 1 ? 'file aggiunto' : 'file aggiunti'} per l’espansione`
+          : `+${newUploads.length} ${newUploads.length === 1 ? 'file added' : 'files added'} for expansion`,
+        'success'
+      );
+    } catch (err: any) {
+      showToast(err.message || 'Error processing files', 'error');
+    } finally {
+      setIsUploadingExpand(false);
     }
   };
 
@@ -532,6 +662,8 @@ const CardStudy = () => {
     setGenProgress(null);
     setError(null);
     setShowExpandPanel(false);
+    setExpandStagedFiles([]);
+    setExpandStagedVaultDocs([]);
     try {
       const sourceFiles = filesOverride !== undefined ? filesOverride : uploadedFiles;
       const inlineFiles: { base64: string; mimeType: string }[] = sourceFiles
@@ -1328,76 +1460,282 @@ const CardStudy = () => {
           </div>
 
           <div className="flex flex-col items-center">
-            <div className="flex items-center gap-2 bg-[var(--bg-input)] p-1.5 rounded-2xl border border-[var(--border)] mb-5 max-w-md w-full">
-              <button onClick={() => { setUploadTab('files'); setError(null); }} className={`flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-xs font-bold transition-all ${uploadTab === 'files' ? 'bg-[var(--bg-card)] text-[var(--text-main)] shadow-sm border border-[var(--border)]' : 'text-[var(--text-muted)]'}`}>
-                <Upload size={14} className={uploadTab === 'files' ? 'text-violet-500' : ''} /> {t('cardStudy.tabFiles')}
-              </button>
-              <button onClick={() => { setUploadTab('topic'); setError(null); }} className={`flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-xs font-bold transition-all ${uploadTab === 'topic' ? 'bg-[var(--bg-card)] text-[var(--text-main)] shadow-sm border border-[var(--border)]' : 'text-[var(--text-muted)]'}`}>
-                <PenLine size={14} className={uploadTab === 'topic' ? 'text-emerald-500' : ''} /> {t('cardStudy.tabTopic')}
-              </button>
-            </div>
-
-            {uploadTab === 'files' ? (
-              <div className="w-full max-w-xl space-y-3">
-                <div
-                  className="w-full border-2 border-dashed border-[var(--border)] rounded-3xl p-5 sm:p-8 flex flex-col items-center justify-center bg-[var(--bg-card)] hover:bg-[var(--bg-input)] cursor-pointer transition-all group hover:border-violet-500/50"
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  <input type="file" ref={fileInputRef} className="hidden" multiple accept={ORAL_MEDIA_ACCEPT} onChange={handleFileUpload} />
-                  <div className="w-16 h-16 rounded-full bg-[var(--bg-input)] flex items-center justify-center mb-4 shadow-inner border border-[var(--border)] group-hover:scale-110 transition-transform">
-                    <Upload size={30} className="text-[var(--text-muted)] group-hover:text-violet-500 transition-colors" />
-                  </div>
-                  <h3 className="text-xl font-bold text-[var(--text-main)] mb-1.5">{t('cardStudy.upload')}</h3>
-                  <p className="text-[var(--text-muted)] max-w-sm text-center text-xs leading-relaxed mb-4">{t('cardStudy.empty')}</p>
-
-                  <div className="flex flex-wrap items-center justify-center gap-3 pt-3 border-t border-[var(--border)] w-full" onClick={e => e.stopPropagation()}>
-                    {vaultDocuments.length > 0 && (
-                      <button
-                        onClick={() => { setVaultPickerMode('generate'); setVaultPickerOpen(true); }}
-                        className="px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-400 text-xs font-bold flex items-center gap-1.5"
-                      >
-                        <FolderArchive size={14} /> {isIt ? `Scegli dal Knowledge Vault (${vaultDocuments.length})` : `Pick from Vault (${vaultDocuments.length})`}
-                      </button>
-                    )}
-                    <button onClick={handleLoadDemo} className="text-xs text-emerald-500 hover:underline flex items-center gap-1">
-                      <Sparkles size={12} /> {t('cardStudy.loadDemo')}
+            {(() => {
+              const totalStagedCount = uploadedFiles.length + selectedVaultDocs.length;
+              return (
+                <>
+                  <div className="flex items-center gap-2 bg-[var(--bg-input)] p-1.5 rounded-2xl border border-[var(--border)] mb-5 max-w-md w-full">
+                    <button onClick={() => { setUploadTab('files'); setError(null); }} className={`flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-xs font-bold transition-all ${uploadTab === 'files' ? 'bg-[var(--bg-card)] text-[var(--text-main)] shadow-sm border border-[var(--border)]' : 'text-[var(--text-muted)]'}`}>
+                      <Upload size={14} className={uploadTab === 'files' ? 'text-violet-500' : ''} />
+                      <span>{t('cardStudy.tabFiles')}</span>
+                      {totalStagedCount > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-violet-600 text-white">
+                          {totalStagedCount}
+                        </span>
+                      )}
+                    </button>
+                    <button onClick={() => { setUploadTab('topic'); setError(null); }} className={`flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-xs font-bold transition-all ${uploadTab === 'topic' ? 'bg-[var(--bg-card)] text-[var(--text-main)] shadow-sm border border-[var(--border)]' : 'text-[var(--text-muted)]'}`}>
+                      <PenLine size={14} className={uploadTab === 'topic' ? 'text-emerald-500' : ''} /> {t('cardStudy.tabTopic')}
                     </button>
                   </div>
-                </div>
-              </div>
-            ) : (
-              <div className="w-full max-w-xl bg-[var(--bg-card)] border border-[var(--border)] rounded-3xl p-6 shadow-sm space-y-4">
-                <div>
-                  <label className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] block mb-1.5">{t('cardStudy.topicFocusLabel')}</label>
-                  <input type="text" value={topicFocus} onChange={(e) => setTopicFocus(e.target.value)} placeholder={t('cardStudy.topicPlaceholder')} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-xl px-4 py-3 text-sm text-[var(--text-main)] outline-none focus:border-emerald-500" />
-                </div>
-                <div>
-                  <label className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] block mb-1.5">{t('cardStudy.notesOptional')}</label>
-                  <textarea value={textNotes} onChange={(e) => setTextNotes(e.target.value)} placeholder={t('cardStudy.textNotesPlaceholder')} rows={4} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-xl p-4 text-xs font-mono text-[var(--text-main)] outline-none focus:border-emerald-500 resize-none" />
-                </div>
-                <button
-                  onClick={() => {
-                    if (!topicFocus.trim() && !textNotes.trim()) { setError(isIt ? 'Inserisci almeno un argomento o degli appunti.' : 'Enter a topic or notes.'); return; }
-                    setError(null); setMode('selection');
-                  }}
-                  className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3 px-4 rounded-xl flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20"
-                >
-                  <span>{t('cardStudy.continueToMode')}</span> <ArrowRight size={16} />
-                </button>
-              </div>
-            )}
+
+                  {uploadTab === 'files' ? (
+                    <div className="w-full max-w-xl space-y-3">
+                      <input
+                        type="file"
+                        ref={fileInputRef}
+                        className="hidden"
+                        multiple
+                        accept={ORAL_MEDIA_ACCEPT}
+                        onChange={handleFileUpload}
+                      />
+
+                      {totalStagedCount === 0 ? (
+                        <div
+                          onClick={() => !isUploadingFiles && fileInputRef.current?.click()}
+                          onDragOver={e => { e.preventDefault(); setIsDraggingFiles(true); }}
+                          onDragLeave={e => {
+                            if (!e.currentTarget.contains(e.relatedTarget as Node)) setIsDraggingFiles(false);
+                          }}
+                          onDrop={async e => {
+                            e.preventDefault();
+                            setIsDraggingFiles(false);
+                            const dropped = await extractDroppedFiles(e.dataTransfer);
+                            if (dropped.length > 0) await appendStudyFiles(dropped);
+                          }}
+                          className={`w-full border-2 border-dashed rounded-3xl p-5 sm:p-8 flex flex-col items-center justify-center bg-[var(--bg-card)] cursor-pointer transition-all group ${
+                            isDraggingFiles
+                              ? 'border-violet-500 bg-violet-500/10 scale-[1.01]'
+                              : 'border-[var(--border)] hover:bg-[var(--bg-input)] hover:border-violet-500/50'
+                          }`}
+                        >
+                          <div className="w-16 h-16 rounded-full bg-[var(--bg-input)] flex items-center justify-center mb-4 shadow-inner border border-[var(--border)] group-hover:scale-110 transition-transform">
+                            {isUploadingFiles ? (
+                              <Loader2 size={28} className="text-violet-500 animate-spin" />
+                            ) : (
+                              <Upload size={30} className="text-[var(--text-muted)] group-hover:text-violet-500 transition-colors" />
+                            )}
+                          </div>
+                          <h3 className="text-xl font-bold text-[var(--text-main)] mb-1.5">
+                            {isUploadingFiles ? (isIt ? 'Caricamento materiale...' : 'Uploading material...') : t('cardStudy.upload')}
+                          </h3>
+                          <p className="text-[var(--text-muted)] max-w-sm text-center text-xs leading-relaxed mb-4">
+                            {isUploadingFiles ? uploadProgressLabel : t('cardStudy.empty')}
+                          </p>
+
+                          <div className="flex flex-wrap items-center justify-center gap-3 pt-3 border-t border-[var(--border)] w-full" onClick={e => e.stopPropagation()}>
+                            {vaultDocuments.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => { setVaultPickerMode('generate'); setVaultPickerOpen(true); }}
+                                className="px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-500 text-xs font-bold flex items-center gap-1.5"
+                              >
+                                <FolderArchive size={14} /> {isIt ? `Scegli dal Knowledge Vault (${vaultDocuments.length})` : `Pick from Vault (${vaultDocuments.length})`}
+                              </button>
+                            )}
+                            <button type="button" onClick={handleLoadDemo} className="text-xs text-emerald-500 hover:underline flex items-center gap-1">
+                              <Sparkles size={12} /> {t('cardStudy.loadDemo')}
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div
+                          onDragOver={e => { e.preventDefault(); setIsDraggingFiles(true); }}
+                          onDragLeave={e => {
+                            if (!e.currentTarget.contains(e.relatedTarget as Node)) setIsDraggingFiles(false);
+                          }}
+                          onDrop={async e => {
+                            e.preventDefault();
+                            setIsDraggingFiles(false);
+                            const dropped = await extractDroppedFiles(e.dataTransfer);
+                            if (dropped.length > 0) await appendStudyFiles(dropped);
+                          }}
+                          className={`w-full rounded-3xl p-5 sm:p-6 bg-[var(--bg-card)] border-2 transition-all space-y-4 shadow-sm ${
+                            isDraggingFiles ? 'border-violet-500 bg-violet-500/5' : 'border-violet-500/35'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <div className="w-8 h-8 rounded-xl bg-violet-500/15 text-violet-500 flex items-center justify-center shrink-0">
+                                <Layers size={16} />
+                              </div>
+                              <div className="min-w-0">
+                                <h3 className="text-sm font-bold text-[var(--text-main)]">
+                                  {isIt
+                                    ? `${totalStagedCount} ${totalStagedCount === 1 ? 'documento pronto' : 'documenti pronti'}`
+                                    : `${totalStagedCount} ${totalStagedCount === 1 ? 'document ready' : 'documents ready'}`}
+                                </h3>
+                                <p className="text-[11px] text-[var(--text-muted)]">
+                                  {isIt
+                                    ? 'Puoi aggiungerne altri anche da cartelle diverse o trascinarli qui.'
+                                    : 'Add more files from other folders or drag & drop them here.'}
+                                </p>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => { setUploadedFiles([]); setSelectedVaultDocs([]); setError(null); }}
+                              className="text-[11px] font-bold text-[var(--text-muted)] hover:text-rose-500 px-2.5 py-1 rounded-lg hover:bg-rose-500/10 transition-colors shrink-0"
+                            >
+                              {isIt ? 'Svuota' : 'Clear'}
+                            </button>
+                          </div>
+
+                          {/* Staged files & Vault docs list */}
+                          <div className="space-y-1.5 max-h-60 overflow-y-auto custom-scrollbar pr-1">
+                            {selectedVaultDocs.map(doc => (
+                              <div
+                                key={`vault-${doc.id}`}
+                                className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/25"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <FolderArchive size={14} className="shrink-0 text-amber-500" />
+                                  <span className="text-xs font-medium text-[var(--text-main)] truncate">{doc.title}</span>
+                                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 shrink-0">Vault</span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedVaultDocs(prev => prev.filter(d => d.id !== doc.id))}
+                                  className="p-1 rounded-lg text-[var(--text-muted)] hover:text-rose-500 hover:bg-rose-500/10 transition-colors shrink-0"
+                                  title={isIt ? 'Rimuovi' : 'Remove'}
+                                >
+                                  <X size={13} />
+                                </button>
+                              </div>
+                            ))}
+                            {uploadedFiles.map(f => (
+                              <div
+                                key={f.id}
+                                className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--bg-input)] border border-[var(--border)]"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  {renderStudyMediaIcon(f.mimeType, 14)}
+                                  <span className="text-xs font-medium text-[var(--text-main)] truncate">{f.name}</span>
+                                  {f.sizeBytes ? (
+                                    <span className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">
+                                      {formatFileSize(f.sizeBytes)}
+                                    </span>
+                                  ) : null}
+                                  {f.uri && (
+                                    <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-500 shrink-0">
+                                      Gemini
+                                    </span>
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setUploadedFiles(prev => prev.filter(item => item.id !== f.id))}
+                                  className="p-1 rounded-lg text-[var(--text-muted)] hover:text-rose-500 hover:bg-rose-500/10 transition-colors shrink-0"
+                                  title={isIt ? 'Rimuovi' : 'Remove'}
+                                >
+                                  <X size={13} />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+
+                          {/* Multi-folder Add More & Vault Controls */}
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            <button
+                              type="button"
+                              disabled={isUploadingFiles}
+                              onClick={() => fileInputRef.current?.click()}
+                              className="flex-1 min-w-[200px] py-2.5 px-3.5 rounded-xl border border-dashed border-violet-500/45 bg-violet-500/8 hover:bg-violet-500/15 text-violet-500 text-xs font-bold flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+                            >
+                              {isUploadingFiles ? (
+                                <Loader2 size={14} className="animate-spin" />
+                              ) : (
+                                <FolderPlus size={14} />
+                              )}
+                              <span>
+                                {isUploadingFiles
+                                  ? uploadProgressLabel || (isIt ? 'Caricamento...' : 'Uploading...')
+                                  : isIt
+                                    ? '+ Aggiungi altri file (altra cartella)'
+                                    : '+ Add more files (another folder)'}
+                              </span>
+                            </button>
+                            {vaultDocuments.length > 0 && (
+                              <button
+                                type="button"
+                                disabled={isUploadingFiles}
+                                onClick={() => { setVaultPickerMode('generate'); setVaultPickerOpen(true); }}
+                                className="py-2.5 px-3.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-500 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+                              >
+                                <FolderArchive size={14} /> {isIt ? '+ Dal Vault' : '+ From Vault'}
+                              </button>
+                            )}
+                          </div>
+
+                          {/* Proceed CTA */}
+                          <button
+                            type="button"
+                            disabled={isUploadingFiles}
+                            onClick={() => { setError(null); setMode('selection'); }}
+                            className="w-full py-3 px-4 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-violet-500/25 transition-all"
+                          >
+                            <span>
+                              {isIt
+                                ? `Continua con ${totalStagedCount} ${totalStagedCount === 1 ? 'documento' : 'documenti'}`
+                                : `Continue with ${totalStagedCount} ${totalStagedCount === 1 ? 'document' : 'documents'}`}
+                            </span>
+                            <ArrowRight size={16} />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="w-full max-w-xl bg-[var(--bg-card)] border border-[var(--border)] rounded-3xl p-6 shadow-sm space-y-4">
+                      {totalStagedCount > 0 && (
+                        <div className="px-3 py-2 rounded-xl bg-violet-500/10 border border-violet-500/25 text-xs text-violet-500 flex items-center justify-between gap-2">
+                          <span className="font-medium">
+                            {isIt
+                              ? `📎 ${totalStagedCount} ${totalStagedCount === 1 ? 'documento allegato' : 'documenti allegati'} saranno inclusi insieme agli appunti`
+                              : `📎 ${totalStagedCount} attached ${totalStagedCount === 1 ? 'document' : 'documents'} will be included with your notes`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setUploadTab('files')}
+                            className="font-bold underline shrink-0"
+                          >
+                            {isIt ? 'Gestisci' : 'Manage'}
+                          </button>
+                        </div>
+                      )}
+                      <div>
+                        <label className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] block mb-1.5">{t('cardStudy.topicFocusLabel')}</label>
+                        <input type="text" value={topicFocus} onChange={(e) => setTopicFocus(e.target.value)} placeholder={t('cardStudy.topicPlaceholder')} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-xl px-4 py-3 text-sm text-[var(--text-main)] outline-none focus:border-emerald-500" />
+                      </div>
+                      <div>
+                        <label className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] block mb-1.5">{t('cardStudy.notesOptional')}</label>
+                        <textarea value={textNotes} onChange={(e) => setTextNotes(e.target.value)} placeholder={t('cardStudy.textNotesPlaceholder')} rows={4} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-xl p-4 text-xs font-mono text-[var(--text-main)] outline-none focus:border-emerald-500 resize-none" />
+                      </div>
+                      <button
+                        onClick={() => {
+                          if (!topicFocus.trim() && !textNotes.trim() && totalStagedCount === 0) { setError(isIt ? 'Inserisci almeno un argomento o degli appunti.' : 'Enter a topic or notes.'); return; }
+                          setError(null); setMode('selection');
+                        }}
+                        className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3 px-4 rounded-xl flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20"
+                      >
+                        <span>{t('cardStudy.continueToMode')}</span> <ArrowRight size={16} />
+                      </button>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
           </div>
         </section>
 
         <VaultPickerModal
-          open={vaultPickerOpen}
+          open={vaultPickerOpen && vaultPickerMode === 'generate'}
           onClose={() => setVaultPickerOpen(false)}
           selectedIds={selectedVaultDocs.map(d => d.id)}
           onConfirm={(docs) => {
             setSelectedVaultDocs(docs);
             if (!topicFocus && docs[0]) setTopicFocus(docs[0].title);
             if (docs[0]?.testId) setGenLinkTestId(docs[0].testId);
-            setMode('selection');
+            setUploadTab('files');
           }}
         />
         <PodcastModal open={!!podcastDeck} deck={podcastDeck} onClose={() => setPodcastDeck(null)} />
@@ -1441,12 +1779,10 @@ const CardStudy = () => {
 
           <div className="flex flex-wrap items-center gap-2">
             <input type="file" ref={deckCsvImportRef} className="hidden" accept=".csv,.txt,.tsv" onChange={(e) => handleCSVImportFile(e, activeDeck.id)} />
-            <input type="file" ref={expandFileInputRef} className="hidden" multiple accept="application/pdf,image/*,text/*" onChange={async (e) => {
-              if (!e.target.files?.length) return;
-              const uploads = await readFilesToUploads(Array.from(e.target.files));
+            <input type="file" ref={expandFileInputRef} className="hidden" multiple accept={ORAL_MEDIA_ACCEPT} onChange={async (e) => {
+              const files = e.target.files ? Array.from(e.target.files) : [];
               e.target.value = '';
-              setUploadedFiles(uploads);
-              await handleExpandDeckWithAI(activeDeck, uploads);
+              if (files.length > 0) await appendExpandFiles(files);
             }} />
             <button onClick={() => setOcclusionModalOpen(true)} className="px-3 py-2 rounded-xl text-xs font-bold bg-[var(--bg-card)] border border-[var(--border)] hover:border-violet-500/40 text-[var(--text-main)] flex items-center gap-1.5">
               <ImageIcon size={13} className="text-amber-400" /> Occlusion
@@ -1462,28 +1798,101 @@ const CardStudy = () => {
           </div>
         </div>
 
-        {/* AI Gap-Filler Panel */}
+        {/* AI Gap-Filler Panel (supports multi-folder staging + Vault!) */}
         {showExpandPanel && (
-          <div className="mb-6 p-4 rounded-2xl bg-gradient-to-r from-violet-500/10 via-fuchsia-500/5 to-transparent border border-violet-500/30 space-y-3">
+          <div
+            onDragOver={e => { e.preventDefault(); setIsDraggingExpand(true); }}
+            onDragLeave={e => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node)) setIsDraggingExpand(false);
+            }}
+            onDrop={async e => {
+              e.preventDefault();
+              setIsDraggingExpand(false);
+              const dropped = await extractDroppedFiles(e.dataTransfer);
+              if (dropped.length > 0) await appendExpandFiles(dropped);
+            }}
+            className={`mb-6 p-4 rounded-2xl bg-gradient-to-r from-violet-500/10 via-fuchsia-500/5 to-transparent border transition-all space-y-3 ${
+              isDraggingExpand ? 'border-violet-500 ring-2 ring-violet-500/30' : 'border-violet-500/30'
+            }`}
+          >
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h3 className="text-sm font-bold text-[var(--text-main)] flex items-center gap-2"><Sparkles size={15} className="text-violet-400" /> {t('cardStudy.expandDeckTitle')}</h3>
                 <p className="text-xs text-[var(--text-muted)] mt-1">{t('cardStudy.expandDeckHint')}</p>
               </div>
-              <button onClick={() => setShowExpandPanel(false)} className="p-1.5 rounded-lg text-[var(--text-muted)]"><X size={15} /></button>
+              <button
+                onClick={() => { setShowExpandPanel(false); setExpandStagedFiles([]); setExpandStagedVaultDocs([]); }}
+                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)]"
+              >
+                <X size={15} />
+              </button>
             </div>
+
+            {(expandStagedFiles.length > 0 || expandStagedVaultDocs.length > 0) && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {expandStagedVaultDocs.map(doc => (
+                  <span key={`exp-v-${doc.id}`} className="inline-flex items-center gap-1.5 bg-amber-500/15 border border-amber-500/30 text-amber-500 px-2.5 py-1 rounded-full text-xs font-mono max-w-[240px]">
+                    <FolderArchive size={11} className="shrink-0" />
+                    <span className="truncate">{doc.title}</span>
+                    <button type="button" onClick={() => setExpandStagedVaultDocs(prev => prev.filter(d => d.id !== doc.id))} className="hover:text-rose-500">
+                      <X size={11} />
+                    </button>
+                  </span>
+                ))}
+                {expandStagedFiles.map(f => (
+                  <span key={f.id} className="inline-flex items-center gap-1.5 bg-[var(--bg-card)] border border-[var(--border)] text-[var(--text-main)] px-2.5 py-1 rounded-full text-xs font-mono max-w-[240px]">
+                    {renderStudyMediaIcon(f.mimeType, 11)}
+                    <span className="truncate">{f.name}</span>
+                    <button type="button" onClick={() => setExpandStagedFiles(prev => prev.filter(item => item.id !== f.id))} className="text-[var(--text-muted)] hover:text-rose-500">
+                      <X size={11} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={isUploadingExpand}
+                onClick={() => expandFileInputRef.current?.click()}
+                className="px-3.5 py-2 rounded-xl text-xs font-bold bg-[var(--bg-card)] border border-violet-500/40 text-[var(--text-main)] hover:border-violet-500 flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {isUploadingExpand ? <Loader2 size={13} className="animate-spin text-violet-400" /> : <FolderPlus size={13} className="text-violet-400" />}
+                {expandStagedFiles.length > 0
+                  ? (isIt ? '+ Aggiungi altri file (altra cartella)' : '+ Add more files (another folder)')
+                  : t('cardStudy.expandUploadPdf')}
+              </button>
               {vaultDocuments.length > 0 && (
-                <button onClick={() => { setVaultPickerMode('expand'); setVaultPickerOpen(true); }} className="px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-500/15 border border-amber-500/35 text-amber-400 flex items-center gap-1.5">
-                  <FolderArchive size={13} /> {isIt ? 'Da Knowledge Vault' : 'From Vault'}
+                <button
+                  type="button"
+                  onClick={() => { setVaultPickerMode('expand'); setVaultPickerOpen(true); }}
+                  className="px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-500/15 border border-amber-500/35 text-amber-500 flex items-center gap-1.5"
+                >
+                  <FolderArchive size={13} /> {isIt ? '+ Da Knowledge Vault' : '+ From Vault'}
                 </button>
               )}
-              <button onClick={() => expandFileInputRef.current?.click()} className="px-3.5 py-2 rounded-xl text-xs font-bold bg-[var(--bg-card)] border border-violet-500/40 text-[var(--text-main)] flex items-center gap-1.5">
-                <Upload size={13} className="text-violet-400" /> {t('cardStudy.expandUploadPdf')}
-              </button>
-              <button onClick={() => handleExpandDeckWithAI(activeDeck, [])} className="px-3.5 py-2 rounded-xl text-xs font-bold bg-[var(--bg-input)] border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text-main)] flex items-center gap-1.5">
-                <Brain size={13} /> {t('cardStudy.expandByTopic')}
-              </button>
+              {expandStagedFiles.length + expandStagedVaultDocs.length > 0 ? (
+                <button
+                  type="button"
+                  disabled={isUploadingExpand}
+                  onClick={() => handleExpandDeckWithAI(activeDeck, expandStagedFiles, expandStagedVaultDocs)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-violet-600 hover:bg-violet-500 text-white flex items-center gap-1.5 shadow-md shadow-violet-500/20 disabled:opacity-50"
+                >
+                  <Sparkles size={13} />
+                  {isIt
+                    ? `Genera flashcard mancanti (${expandStagedFiles.length + expandStagedVaultDocs.length})`
+                    : `Generate missing cards (${expandStagedFiles.length + expandStagedVaultDocs.length})`}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => handleExpandDeckWithAI(activeDeck, [])}
+                  className="px-3.5 py-2 rounded-xl text-xs font-bold bg-[var(--bg-input)] border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text-main)] flex items-center gap-1.5"
+                >
+                  <Brain size={13} /> {t('cardStudy.expandByTopic')}
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -1568,7 +1977,8 @@ const CardStudy = () => {
         <VaultPickerModal
           open={vaultPickerOpen && vaultPickerMode === 'expand'}
           onClose={() => setVaultPickerOpen(false)}
-          onConfirm={(docs) => handleExpandDeckWithAI(activeDeck, [], docs)}
+          selectedIds={expandStagedVaultDocs.map(d => d.id)}
+          onConfirm={(docs) => setExpandStagedVaultDocs(docs)}
         />
       </div>
     );
@@ -1594,8 +2004,24 @@ const CardStudy = () => {
       <div className="px-4 pt-3 pb-10 sm:p-6 md:p-8 max-w-4xl mx-auto min-h-[calc(100dvh-5rem)] md:min-h-screen flex flex-col justify-center animate-scale-in">
         <h2 className="text-2xl sm:text-3xl font-bold text-center mb-3 text-[var(--text-main)]">{t('cardStudy.modeSelect')}</h2>
 
-        {/* Attached Files & Vault Sources Bar (allows stacking multiple exam PDFs / code files!) */}
-        <div className="mb-5 max-w-3xl mx-auto w-full flex flex-wrap items-center justify-center gap-2">
+        {/* Attached Files & Vault Sources Card (supports drag & drop + multi-folder stacking!) */}
+        <div
+          onDragOver={e => { e.preventDefault(); setIsDraggingFiles(true); }}
+          onDragLeave={e => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node)) setIsDraggingFiles(false);
+          }}
+          onDrop={async e => {
+            e.preventDefault();
+            setIsDraggingFiles(false);
+            const dropped = await extractDroppedFiles(e.dataTransfer);
+            if (dropped.length > 0) await appendStudyFiles(dropped);
+          }}
+          className={`mb-5 p-3.5 sm:p-4 rounded-2xl max-w-3xl mx-auto w-full border transition-all space-y-2.5 ${
+            isDraggingFiles
+              ? 'bg-violet-500/10 border-violet-500 ring-2 ring-violet-500/30'
+              : 'bg-[var(--bg-card)] border-[var(--border)]'
+          }`}
+        >
           <input
             type="file"
             ref={selectionFileInputRef}
@@ -1604,53 +2030,78 @@ const CardStudy = () => {
             accept={ORAL_MEDIA_ACCEPT}
             onChange={handleFileUpload}
           />
-          {selectedVaultDocs.map(doc => (
-            <span key={doc.id} className="inline-flex items-center gap-1.5 bg-amber-500/10 border border-amber-500/30 text-amber-500 px-2.5 py-1 rounded-full text-xs font-mono max-w-[240px]">
-              <FolderArchive size={11} className="shrink-0" />
-              <span className="truncate">{doc.title}</span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1.5">
+              <Layers size={12} className="text-violet-400" />
+              {isIt
+                ? `Materiali caricati (${uploadedFiles.length + selectedVaultDocs.length})`
+                : `Loaded materials (${uploadedFiles.length + selectedVaultDocs.length})`}
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setSelectedVaultDocs(prev => prev.filter(d => d.id !== doc.id))}
-                className="hover:text-rose-500 ml-0.5"
-                title={isIt ? 'Rimuovi' : 'Remove'}
+                disabled={isUploadingFiles}
+                onClick={() => selectionFileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-bold bg-violet-500/12 hover:bg-violet-500/20 text-violet-500 border border-violet-500/35 transition-colors disabled:opacity-50"
               >
-                <X size={11} />
+                {isUploadingFiles ? <Loader2 size={12} className="animate-spin" /> : <FolderPlus size={12} />}
+                {isUploadingFiles
+                  ? (uploadProgressLabel || (isIt ? 'Caricamento...' : 'Uploading...'))
+                  : (isIt ? '+ Aggiungi da un’altra cartella' : '+ Add from another folder')}
               </button>
-            </span>
-          ))}
-          {uploadedFiles.map((f, idx) => (
-            <span key={`${f.name}-${idx}`} className="inline-flex items-center gap-1.5 bg-[var(--bg-input)] border border-[var(--border)] text-[var(--text-main)] px-2.5 py-1 rounded-full text-xs font-mono max-w-[240px]">
-              <FileText size={11} className="shrink-0 text-violet-400" />
-              <span className="truncate">{f.name}</span>
-              <button
-                type="button"
-                onClick={() => setUploadedFiles(prev => prev.filter((_, i) => i !== idx))}
-                className="text-[var(--text-muted)] hover:text-rose-500 ml-0.5"
-                title={isIt ? 'Rimuovi' : 'Remove'}
-              >
-                <X size={11} />
-              </button>
-            </span>
-          ))}
-          {selectedVaultDocs.length === 0 && uploadedFiles.length === 0 && topicFocus && (
-            <span className="bg-[var(--bg-input)] px-3 py-1 rounded-full text-xs font-mono text-[var(--text-muted)] border border-[var(--border)] truncate max-w-lg">{topicFocus}</span>
-          )}
-          <button
-            type="button"
-            onClick={() => selectionFileInputRef.current?.click()}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-violet-500/10 hover:bg-violet-500/20 text-violet-400 border border-violet-500/30 transition-colors"
-          >
-            <Plus size={12} /> {isIt ? 'Aggiungi altri file / esami / codici' : 'Add more files / exams / code'}
-          </button>
-          {vaultDocuments.length > 0 && (
-            <button
-              type="button"
-              onClick={() => { setVaultPickerMode('selection'); setVaultPickerOpen(true); }}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 transition-colors"
-            >
-              <FolderArchive size={11} /> {isIt ? '+ Dal Vault' : '+ From Vault'}
-            </button>
-          )}
+              {vaultDocuments.length > 0 && (
+                <button
+                  type="button"
+                  disabled={isUploadingFiles}
+                  onClick={() => { setVaultPickerMode('selection'); setVaultPickerOpen(true); }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-bold bg-amber-500/12 hover:bg-amber-500/20 text-amber-500 border border-amber-500/35 transition-colors disabled:opacity-50"
+                >
+                  <FolderArchive size={11} /> {isIt ? '+ Dal Vault' : '+ From Vault'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {selectedVaultDocs.map(doc => (
+              <span key={doc.id} className="inline-flex items-center gap-1.5 bg-amber-500/10 border border-amber-500/30 text-amber-500 px-2.5 py-1 rounded-full text-xs font-mono max-w-[260px]">
+                <FolderArchive size={11} className="shrink-0" />
+                <span className="truncate">{doc.title}</span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedVaultDocs(prev => prev.filter(d => d.id !== doc.id))}
+                  className="hover:text-rose-500 ml-0.5"
+                  title={isIt ? 'Rimuovi' : 'Remove'}
+                >
+                  <X size={11} />
+                </button>
+              </span>
+            ))}
+            {uploadedFiles.map(f => (
+              <span key={f.id} className="inline-flex items-center gap-1.5 bg-[var(--bg-input)] border border-[var(--border)] text-[var(--text-main)] px-2.5 py-1 rounded-full text-xs font-mono max-w-[260px]">
+                {renderStudyMediaIcon(f.mimeType, 11)}
+                <span className="truncate">{f.name}</span>
+                {f.sizeBytes ? (
+                  <span className="text-[10px] text-[var(--text-muted)] shrink-0">{formatFileSize(f.sizeBytes)}</span>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setUploadedFiles(prev => prev.filter(item => item.id !== f.id))}
+                  className="text-[var(--text-muted)] hover:text-rose-500 ml-0.5"
+                  title={isIt ? 'Rimuovi' : 'Remove'}
+                >
+                  <X size={11} />
+                </button>
+              </span>
+            ))}
+            {selectedVaultDocs.length === 0 && uploadedFiles.length === 0 && (
+              <span className="text-xs text-[var(--text-muted)] italic">
+                {topicFocus
+                  ? (isIt ? `Solo argomento/appunti: "${topicFocus}" — trascina qui file o clicca sopra per allegarli` : `Topic/notes only: "${topicFocus}" — drop files here or click above to attach`)
+                  : (isIt ? 'Trascina file/cartelle qui oppure clicca "+ Aggiungi da un’altra cartella"' : 'Drop files/folders here or click "+ Add from another folder"')}
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="mb-4 p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border)] max-w-3xl mx-auto w-full grid sm:grid-cols-2 gap-3">
@@ -1781,9 +2232,23 @@ const CardStudy = () => {
           </button>
         </div>
 
-        <button onClick={resetAll} className="mt-7 text-[var(--text-muted)] hover:text-rose-500 flex items-center justify-center gap-2 text-sm">
-          <X size={16} /> {t('cardStudy.cancel')}
-        </button>
+        <div className="mt-7 flex flex-wrap items-center justify-center gap-4">
+          <button
+            type="button"
+            onClick={() => setMode('upload')}
+            className="text-[var(--text-muted)] hover:text-violet-500 flex items-center justify-center gap-1.5 text-sm font-medium transition-colors"
+          >
+            <ArrowLeft size={15} /> {isIt ? 'Torna a modificare i file' : 'Back to edit files'}
+          </button>
+          <span className="text-[var(--border)]">•</span>
+          <button
+            type="button"
+            onClick={resetAll}
+            className="text-[var(--text-muted)] hover:text-rose-500 flex items-center justify-center gap-1.5 text-sm transition-colors"
+          >
+            <X size={15} /> {t('cardStudy.cancel')}
+          </button>
+        </div>
 
         <VaultPickerModal
           open={vaultPickerOpen && vaultPickerMode === 'selection'}

@@ -28,7 +28,9 @@ export const ORAL_MEDIA_ACCEPT = [
   '.xlsx', '.xls', '.ods',
   'text/*',
   '.txt', '.md', '.csv', '.tsv', '.json', '.html', '.xml', '.css',
-  '.js', '.ts', '.tsx', '.jsx', '.py', '.java', '.c', '.cpp', '.h', '.cs', '.go', '.rs', '.sql', '.yaml', '.yml', '.tex', '.ipynb',
+  '.js', '.ts', '.tsx', '.jsx', '.py', '.java', '.c', '.cpp', '.cc', '.cxx', '.h', '.hpp', '.hh',
+  '.cs', '.go', '.rs', '.sql', '.sh', '.bash', '.zsh', '.s', '.asm', '.kt', '.swift', '.php', '.rb',
+  '.yaml', '.yml', '.toml', '.ini', '.conf', '.tex', '.ipynb',
 ].join(',');
 
 const CLIENT_EXT_MIME: Record<string, string> = {
@@ -89,14 +91,33 @@ const CLIENT_EXT_MIME: Record<string, string> = {
   c: 'text/plain',
   h: 'text/plain',
   cpp: 'text/plain',
+  cc: 'text/plain',
+  cxx: 'text/plain',
   hpp: 'text/plain',
+  hh: 'text/plain',
   cs: 'text/plain',
   go: 'text/plain',
   rs: 'text/plain',
   sql: 'text/plain',
   sh: 'text/plain',
+  bash: 'text/plain',
+  zsh: 'text/plain',
+  s: 'text/plain',
+  asm: 'text/plain',
+  kt: 'text/plain',
+  swift: 'text/plain',
+  php: 'text/plain',
+  rb: 'text/plain',
+  pl: 'text/plain',
   yaml: 'text/plain',
   yml: 'text/plain',
+  toml: 'text/plain',
+  ini: 'text/plain',
+  conf: 'text/plain',
+  cfg: 'text/plain',
+  makefile: 'text/plain',
+  dockerfile: 'text/plain',
+  readme: 'text/plain',
   tex: 'text/plain',
   r: 'text/plain',
   ipynb: 'text/plain',
@@ -203,4 +224,58 @@ export function fileToBase64(file: File): Promise<string> {
     reader.onerror = () => reject(new Error(`Impossibile leggere ${file.name}`));
     reader.readAsDataURL(file);
   });
+}
+
+/**
+ * Extracts dropped files from a DataTransfer, recursively traversing dropped
+ * folders (via webkitGetAsEntry when supported) and skipping OS junk files.
+ */
+export async function extractDroppedFiles(dataTransfer: DataTransfer): Promise<File[]> {
+  const isJunkFile = (name: string) =>
+    !name || name.startsWith('.') || name === 'Thumbs.db' || name === 'desktop.ini' || name === '__MACOSX';
+
+  const items = dataTransfer.items ? Array.from(dataTransfer.items) : [];
+  const entries = items
+    .map(item => (typeof (item as any).webkitGetAsEntry === 'function' ? (item as any).webkitGetAsEntry() : null))
+    .filter(Boolean);
+
+  if (entries.length === 0) {
+    return Array.from(dataTransfer.files || []).filter(f => !isJunkFile(f.name));
+  }
+
+  const files: File[] = [];
+  const readEntry = async (entry: any, depth = 0): Promise<void> => {
+    if (!entry || depth > 5) return;
+    if (entry.isFile) {
+      await new Promise<void>(resolve => {
+        entry.file(
+          (f: File) => {
+            if (!isJunkFile(f.name)) files.push(f);
+            resolve();
+          },
+          () => resolve()
+        );
+      });
+    } else if (entry.isDirectory) {
+      if (isJunkFile(entry.name) || entry.name === 'node_modules') return;
+      const reader = entry.createReader();
+      const readAll = async (): Promise<any[]> => {
+        const batch: any[] = await new Promise(resolve =>
+          reader.readEntries((res: any[]) => resolve(res || []), () => resolve([]))
+        );
+        if (batch.length === 0) return [];
+        const more = await readAll();
+        return [...batch, ...more];
+      };
+      const children = await readAll();
+      for (const child of children) {
+        await readEntry(child, depth + 1);
+      }
+    }
+  };
+
+  for (const entry of entries) {
+    await readEntry(entry, 0);
+  }
+  return files;
 }
