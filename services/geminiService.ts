@@ -1,4 +1,4 @@
-import { StudyDNA, Attachment, QuizQuestion, QuizEvaluation, Test, OcclusionMask } from '../types';
+import { StudyDNA, Attachment, QuizQuestion, QuizEvaluation, Test, OcclusionMask, WrittenExamMode, ExamDifficulty } from '../types';
 
 const getLocalDate = () => {
   const d = new Date();
@@ -227,6 +227,8 @@ export const generateQuiz = async (
     topicOrNotes?: string;
     weakTopics?: string[];
     fileUris?: { uri: string; mimeType: string }[];
+    examMode?: WrittenExamMode;
+    difficulty?: ExamDifficulty;
   }
 ): Promise<QuizQuestion[]> => {
   const result = await postJson<QuizQuestion[]>('/api/gemini/quiz', {
@@ -235,6 +237,8 @@ export const generateQuiz = async (
     language,
     topicOrNotes: context?.topicOrNotes,
     weakTopics: context?.weakTopics,
+    examMode: context?.examMode || 'standard',
+    difficulty: context?.difficulty || 'same',
   });
   return Array.isArray(result) ? result : [];
 };
@@ -244,7 +248,8 @@ export const evaluateQuiz = async (
   questions: QuizQuestion[],
   answers: any,
   language: string = 'en',
-  fileUris?: { uri: string; mimeType: string }[]
+  fileUris?: { uri: string; mimeType: string }[],
+  examMode: WrittenExamMode = 'standard'
 ): Promise<QuizEvaluation> => {
   const result = await postJson<QuizEvaluation>('/api/gemini/evaluate-quiz', {
     files,
@@ -252,6 +257,7 @@ export const evaluateQuiz = async (
     questions,
     answers,
     language,
+    examMode,
   });
   return {
     score: typeof result.score === 'number' ? result.score : 0,
@@ -382,11 +388,41 @@ export const getCoachResponseStream = async (
 // --- NEXT-GEN AI CLIENT HELPERS ---
 
 export const uploadToGeminiFiles = async (base64: string, mimeType: string, displayName: string) => {
-  return postJson<{ uri: string; name: string; mimeType: string; expiresAt: number }>('/api/gemini/files/upload', {
+  return postJson<{ uri: string; name: string; mimeType: string; state?: string; expiresAt: number }>('/api/gemini/files/upload', {
     base64,
     mimeType,
     displayName,
   });
+};
+
+export const uploadFileRawToGemini = async (
+  file: File,
+  options?: { mimeType?: string; signal?: AbortSignal }
+): Promise<{ uri: string; name: string; mimeType: string; state?: string; sizeBytes?: number; expiresAt: number }> => {
+  const mimeType = options?.mimeType || file.type || 'application/octet-stream';
+  const res = await fetchWithWakeTracking('/api/gemini/files/upload-raw', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'X-File-Mime': mimeType,
+      'X-File-Name': encodeURIComponent(file.name || 'study-media'),
+    },
+    body: file,
+    signal: options?.signal,
+  });
+
+  const rawText = await res.text();
+  let data: any = {};
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    data = {};
+  }
+
+  if (!res.ok) {
+    throw new Error(data?.error || `Upload failed (${res.status})`);
+  }
+  return data;
 };
 
 export const generateGeminiTTS = async (params: {
@@ -442,7 +478,9 @@ export const runOralExamTurn = async (params: {
   persona: 'socratic' | 'strict' | 'supportive';
   topic: string;
   files?: { base64: string; mimeType: string }[];
-  fileUris?: { uri: string; mimeType: string }[];
+  fileUris?: { uri: string; mimeType?: string }[];
+  turnFiles?: { base64: string; mimeType: string }[];
+  turnFileUris?: { uri: string; mimeType?: string }[];
   transcript: { role: 'professor' | 'student'; text: string }[];
   studentAnswer?: string;
   language: 'it' | 'en';
@@ -452,7 +490,7 @@ export const finishOralExam = async (params: {
   persona: 'socratic' | 'strict' | 'supportive';
   topic: string;
   files?: { base64: string; mimeType: string }[];
-  fileUris?: { uri: string; mimeType: string }[];
+  fileUris?: { uri: string; mimeType?: string }[];
   transcript: { role: 'professor' | 'student'; text: string }[];
   language: 'it' | 'en';
 }) => postJson<OralExamFinalResult>('/api/gemini/oral-exam', { ...params, action: 'finish' });

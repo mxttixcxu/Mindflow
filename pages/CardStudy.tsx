@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useStudy, generateId, getLocalDate } from '../context/StudyContext';
 import { useAuth } from '../context/AuthContext';
@@ -8,9 +9,11 @@ import {
   generateQuiz,
   evaluateQuiz,
   semanticGradeAnswer,
+  uploadFileRawToGemini,
   FlashcardCoverageDepth,
   FlashcardProgressEvent
 } from '../services/geminiService';
+import { ORAL_MEDIA_ACCEPT, inferMediaMimeType, fileToBase64 } from '../utils/mediaFiles';
 import {
   createFlashcard,
   isCardDue,
@@ -34,12 +37,12 @@ import {
   FileQuestion, FileText, PenLine, BookOpen, Target, AlertCircle, ArrowRight, Check,
   Plus, Trash2, Edit2, Download, FolderOpen, Search, Clock, ArrowLeft, Play, Save,
   Volume2, VolumeX, Headphones, Mic, FolderArchive, Image as ImageIcon, Keyboard,
-  History, ShieldAlert, Shuffle, Car, Loader2, MessageSquare
+  History, ShieldAlert, Shuffle, Car, Loader2, MessageSquare, Code2, Copy
 } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
 import {
   QuizQuestion, QuizEvaluation, Flashcard, FlashcardDeck,
-  VaultDocument, ConfidenceLevel, OcclusionMask
+  VaultDocument, ConfidenceLevel, OcclusionMask, WrittenExamMode, ExamDifficulty
 } from '../types';
 import RichText from '../components/RichText';
 
@@ -109,7 +112,7 @@ const CardStudy = () => {
 
   // Modals (Vault Picker, Image Occlusion, 2-Speaker Podcast)
   const [vaultPickerOpen, setVaultPickerOpen] = useState(false);
-  const [vaultPickerMode, setVaultPickerMode] = useState<'generate' | 'expand'>('generate');
+  const [vaultPickerMode, setVaultPickerMode] = useState<'generate' | 'expand' | 'selection'>('generate');
   const [selectedVaultDocs, setSelectedVaultDocs] = useState<VaultDocument[]>([]);
   const [occlusionModalOpen, setOcclusionModalOpen] = useState(false);
   const [podcastDeck, setPodcastDeck] = useState<FlashcardDeck | null>(null);
@@ -135,16 +138,19 @@ const CardStudy = () => {
   const [quizConfidence, setQuizConfidence] = useState<ConfidenceLevel>('medium');
   const [evaluation, setEvaluation] = useState<QuizEvaluation | null>(null);
   const [savedQuizMistakeCards, setSavedQuizMistakeCards] = useState(false);
+  const [writtenExamMode, setWrittenExamMode] = useState<WrittenExamMode>('standard');
+  const [cloneDifficulty, setCloneDifficulty] = useState<ExamDifficulty>('same');
 
   // Oral Exam Context
   const [oralTopic, setOralTopic] = useState('');
   const [oralTestId, setOralTestId] = useState<string | undefined>(undefined);
-  const [oralFileUris, setOralFileUris] = useState<{ uri: string; mimeType: string }[] | undefined>(undefined);
+  const [oralFiles, setOralFiles] = useState<{ base64: string; mimeType: string; name?: string }[] | undefined>(undefined);
+  const [oralFileUris, setOralFileUris] = useState<{ uri: string; mimeType: string; name?: string }[] | undefined>(undefined);
 
   // Topic / Files States
   const [topicFocus, setTopicFocus] = useState<string>('');
   const [textNotes, setTextNotes] = useState<string>('');
-  const [uploadedFiles, setUploadedFiles] = useState<{ base64: string; mimeType: string; name: string }[]>([]);
+  const [uploadedFiles, setUploadedFiles] = useState<{ base64?: string; uri?: string; mimeType: string; name: string }[]>([]);
 
   // Generation Options & Progress
   const [isLoading, setIsLoading] = useState(false);
@@ -156,6 +162,7 @@ const CardStudy = () => {
   const [showExpandPanel, setShowExpandPanel] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const selectionFileInputRef = useRef<HTMLInputElement>(null);
   const csvImportRef = useRef<HTMLInputElement>(null);
   const deckCsvImportRef = useRef<HTMLInputElement>(null);
   const expandFileInputRef = useRef<HTMLInputElement>(null);
@@ -275,6 +282,7 @@ const CardStudy = () => {
     if (navState.openOral) {
       setOralTopic(navState.testTitle || '');
       setOralTestId(navState.testId);
+      setOralFiles(undefined);
       setOralFileUris(undefined);
       setMode('oral_exam');
       return;
@@ -290,11 +298,14 @@ const CardStudy = () => {
             .then(resolved => {
               setOralTopic(doc.title);
               setOralTestId(doc.testId);
-              setOralFileUris(resolved.fileUri ? [{ uri: resolved.fileUri.uri, mimeType: resolved.fileUri.mimeType }] : undefined);
+              setOralFiles(resolved.inlineFile ? [{ base64: resolved.inlineFile.data, mimeType: resolved.inlineFile.mimeType, name: doc.title }] : undefined);
+              setOralFileUris(resolved.fileUri ? [{ uri: resolved.fileUri.uri, mimeType: resolved.fileUri.mimeType, name: doc.title }] : undefined);
               setMode('oral_exam');
             })
             .catch(() => {
               setOralTopic(doc.title);
+              setOralFiles(undefined);
+              setOralFileUris(undefined);
               setMode('oral_exam');
             });
         } else {
@@ -305,19 +316,22 @@ const CardStudy = () => {
   }, [location.key, location.state, decks, vaultDocuments, todayStr, startInterleavedDueStudy, startDeckStudy, updateVaultDocument]);
 
   // Resolve Vault docs + inline uploads into unified payload
-  const resolveAllMaterialForAI = async (overrideInlineFiles?: { base64: string; mimeType: string; name: string }[]) => {
-    const inlineFiles: { base64: string; mimeType: string }[] = [];
-    const fileUris: { uri: string; mimeType: string }[] = [];
+  const resolveAllMaterialForAI = async (overrideInlineFiles?: { base64?: string; uri?: string; mimeType: string; name: string }[]) => {
+    const inlineFiles: { base64: string; mimeType: string; name?: string }[] = [];
+    const fileUris: { uri: string; mimeType: string; name?: string }[] = [];
 
     const sourceInline = overrideInlineFiles !== undefined ? overrideInlineFiles : uploadedFiles;
-    sourceInline.forEach(f => inlineFiles.push({ base64: f.base64, mimeType: f.mimeType }));
+    sourceInline.forEach(f => {
+      if (f.uri) fileUris.push({ uri: f.uri, mimeType: f.mimeType, name: f.name });
+      else if (f.base64) inlineFiles.push({ base64: f.base64, mimeType: f.mimeType, name: f.name });
+    });
 
     if (overrideInlineFiles === undefined && selectedVaultDocs.length > 0) {
       for (const doc of selectedVaultDocs) {
         try {
           const resolved = await resolveVaultDocumentForAI(doc, updateVaultDocument);
-          if (resolved.fileUri) fileUris.push({ uri: resolved.fileUri.uri, mimeType: resolved.fileUri.mimeType });
-          else if (resolved.inlineFile) inlineFiles.push({ base64: resolved.inlineFile.data, mimeType: resolved.inlineFile.mimeType });
+          if (resolved.fileUri) fileUris.push({ uri: resolved.fileUri.uri, mimeType: resolved.fileUri.mimeType, name: doc.title });
+          else if (resolved.inlineFile) inlineFiles.push({ base64: resolved.inlineFile.data, mimeType: resolved.inlineFile.mimeType, name: doc.title });
         } catch (err: any) {
           showToast(err?.message || `Errore caricamento ${doc.fileName}`, 'warning');
         }
@@ -417,25 +431,21 @@ const CardStudy = () => {
   };
 
   const readFilesToUploads = async (files: File[]) => {
-    const newUploads: { base64: string; mimeType: string; name: string }[] = [];
-    await Promise.all(files.map(file => new Promise<void>((resolve, reject) => {
-      const reader = new FileReader();
-      let mimeType = file.type;
-      const ext = file.name.split('.').pop()?.toLowerCase();
-      if (!mimeType) {
-        if (['md', 'txt', 'csv'].includes(ext || '')) mimeType = 'text/plain';
-        else if (['js', 'ts', 'py', 'java', 'c', 'cpp', 'html', 'css', 'json'].includes(ext || '')) mimeType = 'text/plain';
-        else mimeType = 'application/pdf';
-      }
-      reader.onload = (ev) => {
-        if (ev.target?.result) {
-          newUploads.push({ base64: (ev.target.result as string).split(',')[1], mimeType, name: file.name });
-          resolve();
+    const newUploads: { base64?: string; uri?: string; mimeType: string; name: string }[] = [];
+    for (const file of files) {
+      const mimeType = inferMediaMimeType(file.name, file.type);
+      const isHeavyOrVideo = mimeType.startsWith('video/') || file.size > 12 * 1024 * 1024;
+      if (isHeavyOrVideo) {
+        if (file.size > 200 * 1024 * 1024) {
+          throw new Error(`${file.name}: max 200 MB`);
         }
-      };
-      reader.onerror = () => reject(new Error(`Failed to read ${file.name}`));
-      reader.readAsDataURL(file);
-    })));
+        const uploaded = await uploadFileRawToGemini(file, { mimeType });
+        newUploads.push({ uri: uploaded.uri, mimeType: uploaded.mimeType || mimeType, name: file.name });
+      } else {
+        const base64 = await fileToBase64(file);
+        newUploads.push({ base64, mimeType, name: file.name });
+      }
+    }
     return newUploads;
   };
 
@@ -443,6 +453,11 @@ const CardStudy = () => {
     setError(null); setIsDemo(false);
     if (e.target.files?.length) {
       const files = Array.from(e.target.files);
+      const hasHeavy = files.some(f => f.type.startsWith('video/') || f.size > 12 * 1024 * 1024);
+      if (hasHeavy) {
+        setIsLoading(true);
+        setLoadingText(isIt ? 'Caricamento ed elaborazione video/file su Gemini...' : 'Uploading & processing media on Gemini...');
+      }
       try {
         const newUploads = await readFilesToUploads(files);
         setUploadedFiles(prev => [...prev, ...newUploads]);
@@ -450,6 +465,8 @@ const CardStudy = () => {
         setMode('selection');
       } catch (err: any) {
         setError(err.message || 'Error processing files');
+      } finally {
+        if (hasHeavy) setIsLoading(false);
       }
       e.target.value = '';
     }
@@ -506,7 +523,7 @@ const CardStudy = () => {
   // --- AI GAP-FILLER (FIXED stale uploadedFiles fallback bug!) ---
   const handleExpandDeckWithAI = async (
     targetDeck: FlashcardDeck,
-    filesOverride?: { base64: string; mimeType: string; name: string }[],
+    filesOverride?: { base64?: string; uri?: string; mimeType: string; name: string }[],
     vaultDocsOverride?: VaultDocument[]
   ) => {
     const topicHint = [targetDeck.title, targetDeck.subject].filter(Boolean).join(' — ');
@@ -516,9 +533,13 @@ const CardStudy = () => {
     setError(null);
     setShowExpandPanel(false);
     try {
-      const inlineFiles: { base64: string; mimeType: string }[] =
-        (filesOverride !== undefined ? filesOverride : uploadedFiles).map(({ base64, mimeType }) => ({ base64, mimeType }));
-      const fileUris: { uri: string; mimeType: string }[] = [];
+      const sourceFiles = filesOverride !== undefined ? filesOverride : uploadedFiles;
+      const inlineFiles: { base64: string; mimeType: string }[] = sourceFiles
+        .filter((f): f is { base64: string; mimeType: string; name: string } => Boolean(f.base64))
+        .map(({ base64, mimeType }) => ({ base64, mimeType }));
+      const fileUris: { uri: string; mimeType: string }[] = sourceFiles
+        .filter((f): f is { uri: string; mimeType: string; name: string } => Boolean(f.uri))
+        .map(({ uri, mimeType }) => ({ uri, mimeType }));
 
       if (vaultDocsOverride?.length) {
         for (const doc of vaultDocsOverride) {
@@ -753,10 +774,15 @@ const CardStudy = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [mode, sessionCompleted, isFlipped, handleRateCard]);
 
-  // --- QUIZ GENERATION & EVALUATION (Weak-Spot Flywheel) ---
-  const handleGenerateQuiz = async () => {
+  // --- QUIZ GENERATION & EVALUATION (Standard OR Similar/Clone Exam + Weak-Spot Flywheel) ---
+  const handleGenerateQuiz = async (modeOverride: WrittenExamMode = 'standard') => {
+    setWrittenExamMode(modeOverride);
     setIsLoading(true);
-    setLoadingText(t('cardStudy.constructing'));
+    setLoadingText(
+      modeOverride === 'clone_exam'
+        ? (isIt ? 'Analisi tracce/codici e creazione esame simile inedito...' : 'Analyzing reference exams/code & crafting a brand-new similar exam...')
+        : t('cardStudy.constructing')
+    );
     setError(null);
     try {
       const { inlineFiles, fileUris } = await resolveAllMaterialForAI();
@@ -777,6 +803,8 @@ const CardStudy = () => {
         topicOrNotes: topicFocus || textNotes,
         weakTopics: recentWeakTopics,
         fileUris,
+        examMode: modeOverride,
+        difficulty: cloneDifficulty,
       });
       if (newQuestions.length === 0) throw new Error(isIt ? 'Nessuna domanda generata.' : 'Could not generate quiz.');
       setQuestions(newQuestions);
@@ -796,9 +824,10 @@ const CardStudy = () => {
     setIsLoading(true);
     setLoadingText(isIt ? 'Preparazione commissione orale...' : 'Preparing oral exam...');
     try {
-      const { fileUris } = await resolveAllMaterialForAI();
+      const { inlineFiles, fileUris } = await resolveAllMaterialForAI();
       setOralTopic(topicFocus.trim() || selectedVaultDocs[0]?.title || uploadedFiles[0]?.name.replace(/\.[^/.]+$/, '') || 'Esame Orale');
       setOralTestId(genLinkTestId || undefined);
+      setOralFiles(inlineFiles.length > 0 ? inlineFiles : undefined);
       setOralFileUris(fileUris.length > 0 ? fileUris : undefined);
       setMode('oral_exam');
     } catch (err: any) {
@@ -828,11 +857,12 @@ const CardStudy = () => {
     setError(null);
     try {
       const { inlineFiles, fileUris } = await resolveAllMaterialForAI();
-      const result = await evaluateQuiz(inlineFiles, questions, userAnswers, settings.language, fileUris);
+      const result = await evaluateQuiz(inlineFiles, questions, userAnswers, settings.language, fileUris, writtenExamMode);
       setEvaluation(result);
       setMode('quiz_results');
 
       const subjectName = topicFocus.trim() || selectedVaultDocs[0]?.title || uploadedFiles[0]?.name.replace(/\.[^/.]+$/, '') || 'AI Practice';
+      const titlePrefix = writtenExamMode === 'clone_exam' ? (isIt ? 'Esame Simile' : 'Similar Exam') : 'AI Sim';
       const elapsedMins = quizStartTimeRef.current
         ? Math.max(5, Math.min(180, Math.round((Date.now() - quizStartTimeRef.current) / 60000)))
         : Math.max(5, Math.round(questions.length * 1.5));
@@ -847,7 +877,7 @@ const CardStudy = () => {
 
       addTest({
         id: generateId(),
-        title: `AI Sim: ${subjectName.substring(0, 18)}${subjectName.length > 18 ? '...' : ''}`,
+        title: `${titlePrefix}: ${subjectName.substring(0, 18)}${subjectName.length > 18 ? '...' : ''}`,
         subject: subjectName.substring(0, 18),
         date: todayStr,
         grade: result.score,
@@ -863,7 +893,7 @@ const CardStudy = () => {
         id: generateId(),
         date: todayStr,
         timestamp: Date.now(),
-        title: subjectName,
+        title: writtenExamMode === 'clone_exam' ? `${titlePrefix}: ${subjectName}` : subjectName,
         subject: subjectName,
         testId: genLinkTestId || undefined,
         mode: 'written',
@@ -1039,7 +1069,7 @@ const CardStudy = () => {
       <OralExamView
         initialTopic={oralTopic}
         testId={oralTestId}
-        files={uploadedFiles.map(f => ({ base64: f.base64, mimeType: f.mimeType }))}
+        files={oralFiles}
         fileUris={oralFileUris}
         onClose={() => setMode('upload')}
         onOpenDeck={(deckId) => {
@@ -1123,7 +1153,7 @@ const CardStudy = () => {
 
             <div className="flex flex-wrap items-center gap-2">
               <button
-                onClick={() => { setOralTopic(''); setOralTestId(undefined); setOralFileUris(undefined); setMode('oral_exam'); }}
+                onClick={() => { setOralTopic(''); setOralTestId(undefined); setOralFiles(undefined); setOralFileUris(undefined); setMode('oral_exam'); }}
                 className="px-3 py-2 rounded-xl text-xs font-bold bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 border border-rose-500/30 flex items-center gap-1.5 transition-colors"
               >
                 <Mic size={14} /> {isIt ? 'Esame Orale AI' : 'AI Oral Exam'}
@@ -1313,7 +1343,7 @@ const CardStudy = () => {
                   className="w-full border-2 border-dashed border-[var(--border)] rounded-3xl p-5 sm:p-8 flex flex-col items-center justify-center bg-[var(--bg-card)] hover:bg-[var(--bg-input)] cursor-pointer transition-all group hover:border-violet-500/50"
                   onClick={() => fileInputRef.current?.click()}
                 >
-                  <input type="file" ref={fileInputRef} className="hidden" multiple accept="application/pdf,image/*,text/*,.md,.txt,.js,.ts,.py,.java,.c,.cpp,.html,.css,.json,.sql" onChange={handleFileUpload} />
+                  <input type="file" ref={fileInputRef} className="hidden" multiple accept={ORAL_MEDIA_ACCEPT} onChange={handleFileUpload} />
                   <div className="w-16 h-16 rounded-full bg-[var(--bg-input)] flex items-center justify-center mb-4 shadow-inner border border-[var(--border)] group-hover:scale-110 transition-transform">
                     <Upload size={30} className="text-[var(--text-muted)] group-hover:text-violet-500 transition-colors" />
                   </div>
@@ -1545,26 +1575,82 @@ const CardStudy = () => {
   }
 
   // =========================================================================
-  // VIEW 3: MODE SELECTION (FLASHCARDS / WRITTEN EXAM / ORAL EXAM)
+  // VIEW 3: MODE SELECTION (FLASHCARDS / WRITTEN EXAM / SIMILAR EXAM / ORAL EXAM)
   // =========================================================================
   if (mode === 'selection') {
-    const sourceLabel = [
-      ...selectedVaultDocs.map(d => `📁 ${d.title}`),
-      ...uploadedFiles.map(f => f.name)
-    ].join(', ') || topicFocus || (isIt ? 'Appunti di studio' : 'Study Notes');
-
     const depthOptions: { id: FlashcardCoverageDepth; title: string; desc: string; recommended?: boolean }[] = [
       { id: 'standard', title: t('cardStudy.coverageStandardTitle'), desc: t('cardStudy.coverageStandardDesc') },
       { id: 'complete', title: t('cardStudy.coverageCompleteTitle'), desc: t('cardStudy.coverageCompleteDesc') },
       { id: 'exhaustive', title: t('cardStudy.coverageExhaustiveTitle'), desc: t('cardStudy.coverageExhaustiveDesc'), recommended: true },
     ];
 
+    const difficultyOptions: { id: ExamDifficulty; label: string }[] = [
+      { id: 'easier', label: isIt ? '🌱 Guidata' : '🌱 Guided' },
+      { id: 'same', label: isIt ? '= Identica' : '= Identical' },
+      { id: 'harder', label: isIt ? '🔥 +Difficile' : '🔥 Harder' },
+    ];
+
     return (
       <div className="px-4 pt-3 pb-10 sm:p-6 md:p-8 max-w-4xl mx-auto min-h-[calc(100dvh-5rem)] md:min-h-screen flex flex-col justify-center animate-scale-in">
-        <h2 className="text-2xl sm:text-3xl font-bold text-center mb-2 text-[var(--text-main)]">{t('cardStudy.modeSelect')}</h2>
+        <h2 className="text-2xl sm:text-3xl font-bold text-center mb-3 text-[var(--text-main)]">{t('cardStudy.modeSelect')}</h2>
 
-        <div className="text-center mb-5 flex flex-wrap items-center justify-center gap-2">
-          <span className="bg-[var(--bg-input)] px-3 py-1 rounded-full text-xs font-mono text-[var(--text-muted)] border border-[var(--border)] truncate max-w-lg">{sourceLabel}</span>
+        {/* Attached Files & Vault Sources Bar (allows stacking multiple exam PDFs / code files!) */}
+        <div className="mb-5 max-w-3xl mx-auto w-full flex flex-wrap items-center justify-center gap-2">
+          <input
+            type="file"
+            ref={selectionFileInputRef}
+            className="hidden"
+            multiple
+            accept={ORAL_MEDIA_ACCEPT}
+            onChange={handleFileUpload}
+          />
+          {selectedVaultDocs.map(doc => (
+            <span key={doc.id} className="inline-flex items-center gap-1.5 bg-amber-500/10 border border-amber-500/30 text-amber-500 px-2.5 py-1 rounded-full text-xs font-mono max-w-[240px]">
+              <FolderArchive size={11} className="shrink-0" />
+              <span className="truncate">{doc.title}</span>
+              <button
+                type="button"
+                onClick={() => setSelectedVaultDocs(prev => prev.filter(d => d.id !== doc.id))}
+                className="hover:text-rose-500 ml-0.5"
+                title={isIt ? 'Rimuovi' : 'Remove'}
+              >
+                <X size={11} />
+              </button>
+            </span>
+          ))}
+          {uploadedFiles.map((f, idx) => (
+            <span key={`${f.name}-${idx}`} className="inline-flex items-center gap-1.5 bg-[var(--bg-input)] border border-[var(--border)] text-[var(--text-main)] px-2.5 py-1 rounded-full text-xs font-mono max-w-[240px]">
+              <FileText size={11} className="shrink-0 text-violet-400" />
+              <span className="truncate">{f.name}</span>
+              <button
+                type="button"
+                onClick={() => setUploadedFiles(prev => prev.filter((_, i) => i !== idx))}
+                className="text-[var(--text-muted)] hover:text-rose-500 ml-0.5"
+                title={isIt ? 'Rimuovi' : 'Remove'}
+              >
+                <X size={11} />
+              </button>
+            </span>
+          ))}
+          {selectedVaultDocs.length === 0 && uploadedFiles.length === 0 && topicFocus && (
+            <span className="bg-[var(--bg-input)] px-3 py-1 rounded-full text-xs font-mono text-[var(--text-muted)] border border-[var(--border)] truncate max-w-lg">{topicFocus}</span>
+          )}
+          <button
+            type="button"
+            onClick={() => selectionFileInputRef.current?.click()}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-violet-500/10 hover:bg-violet-500/20 text-violet-400 border border-violet-500/30 transition-colors"
+          >
+            <Plus size={12} /> {isIt ? 'Aggiungi altri file / esami / codici' : 'Add more files / exams / code'}
+          </button>
+          {vaultDocuments.length > 0 && (
+            <button
+              type="button"
+              onClick={() => { setVaultPickerMode('selection'); setVaultPickerOpen(true); }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 transition-colors"
+            >
+              <FolderArchive size={11} /> {isIt ? '+ Dal Vault' : '+ From Vault'}
+            </button>
+          )}
         </div>
 
         <div className="mb-4 p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border)] max-w-3xl mx-auto w-full grid sm:grid-cols-2 gap-3">
@@ -1572,7 +1658,7 @@ const CardStudy = () => {
             <label className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] block mb-1.5 flex items-center gap-1.5">
               <Target size={13} className="text-violet-400" /> {t('cardStudy.topicFocusLabel')}
             </label>
-            <input type="text" value={topicFocus} onChange={(e) => setTopicFocus(e.target.value)} placeholder={t('cardStudy.topicPlaceholder')} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-xl px-3 py-2 text-sm text-[var(--text-main)] outline-none focus:border-violet-500" />
+            <input type="text" value={topicFocus} onChange={(e) => setTopicFocus(e.target.value)} placeholder={isIt ? 'es. Sistemi Operativi — Monitor, Semafori, Pipe POSIX' : t('cardStudy.topicPlaceholder')} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-xl px-3 py-2 text-sm text-[var(--text-main)] outline-none focus:border-violet-500" />
           </div>
           <div>
             <label className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] block mb-1.5">
@@ -1618,38 +1704,97 @@ const CardStudy = () => {
           </div>
         )}
 
-        <div className="grid md:grid-cols-3 gap-4 max-w-3xl mx-auto w-full">
-          <button onClick={handleGenerateFlashcards} className="p-6 rounded-3xl bg-[var(--bg-card)] border border-[var(--border)] hover:border-violet-500 transition-all group text-left flex flex-col justify-between">
+        <div className="grid sm:grid-cols-2 gap-4 max-w-3xl mx-auto w-full">
+          {/* 1. Similar / Clone Exam Card (NEW!) */}
+          <div className="p-5 sm:p-6 rounded-3xl bg-[var(--bg-card)] border-2 border-cyan-500/35 hover:border-cyan-500 transition-all group text-left flex flex-col justify-between shadow-sm">
             <div>
-              <div className="w-12 h-12 rounded-2xl bg-violet-500/10 text-violet-500 flex items-center justify-center mb-4 group-hover:scale-110 transition-transform"><Layers size={26} /></div>
+              <div className="flex items-start justify-between gap-2 mb-3">
+                <div className="w-12 h-12 rounded-2xl bg-cyan-500/15 text-cyan-500 flex items-center justify-center group-hover:scale-105 transition-transform">
+                  <Copy size={24} />
+                </div>
+                <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-cyan-500/15 text-cyan-500 border border-cyan-500/30">
+                  {isIt ? 'Appelli & Codici' : 'Past Exams & Code'}
+                </span>
+              </div>
+              <h3 className="text-lg font-bold mb-1.5 text-[var(--text-main)]">
+                {isIt ? 'Esame Simile · Nuovi Esercizi' : 'Similar Exam · Fresh Problems'}
+              </h3>
+              <p className="text-xs text-[var(--text-muted)] leading-relaxed mb-3">
+                {isIt
+                  ? 'Analizza i PDF d’esame, gli esercizi o il codice caricato e crea una traccia inedita con stessa impostazione, punteggi e difficoltà ma esercizi completamente diversi.'
+                  : 'Mirrors the layout, coding/problem style, and difficulty of your uploaded past exams or code — generating 100% brand-new original exercises.'}
+              </p>
+              <div className="flex flex-wrap gap-1.5 mb-4">
+                {difficultyOptions.map(opt => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setCloneDifficulty(opt.id)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all ${
+                      cloneDifficulty === opt.id
+                        ? 'bg-cyan-600 text-white border-cyan-600 shadow-sm'
+                        : 'bg-[var(--bg-input)] text-[var(--text-muted)] border-[var(--border)] hover:border-cyan-500/40'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleGenerateQuiz('clone_exam')}
+              className="w-full py-2.5 px-4 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-md shadow-cyan-500/20 transition-all"
+            >
+              <Code2 size={14} /> {isIt ? 'Genera Traccia Simile Inedita' : 'Generate Brand-New Similar Exam'}
+            </button>
+          </div>
+
+          {/* 2. Standard Written Exam Card */}
+          <button onClick={() => handleGenerateQuiz('standard')} className="p-5 sm:p-6 rounded-3xl bg-[var(--bg-card)] border border-[var(--border)] hover:border-emerald-500 transition-all group text-left flex flex-col justify-between">
+            <div>
+              <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 text-emerald-500 flex items-center justify-center mb-4 group-hover:scale-105 transition-transform"><GraduationCap size={26} /></div>
+              <h3 className="text-lg font-bold mb-1.5 text-[var(--text-main)]">{t('cardStudy.modeQuiz')}</h3>
+              <p className="text-xs text-[var(--text-muted)] leading-relaxed mb-4">{t('cardStudy.descQuiz')}</p>
+            </div>
+            <div className="text-xs font-bold text-emerald-500 flex items-center gap-1 pt-3 border-t border-[var(--border)]"><Check size={13} /> 0–30 + Weak-Spot</div>
+          </button>
+
+          {/* 3. Flashcards Card */}
+          <button onClick={handleGenerateFlashcards} className="p-5 sm:p-6 rounded-3xl bg-[var(--bg-card)] border border-[var(--border)] hover:border-violet-500 transition-all group text-left flex flex-col justify-between">
+            <div>
+              <div className="w-12 h-12 rounded-2xl bg-violet-500/10 text-violet-500 flex items-center justify-center mb-4 group-hover:scale-105 transition-transform"><Layers size={26} /></div>
               <h3 className="text-lg font-bold mb-1.5 text-[var(--text-main)]">{t('cardStudy.modeFlash')}</h3>
               <p className="text-xs text-[var(--text-muted)] leading-relaxed mb-4">{t('cardStudy.descFlash')}</p>
             </div>
             <div className="text-xs font-bold text-violet-400 flex items-center gap-1 pt-3 border-t border-[var(--border)]"><Check size={13} /> FSRS-5 · {cardStyle === 'cloze' ? 'Cloze' : 'Q&A'}</div>
           </button>
 
-          <button onClick={handleGenerateQuiz} className="p-6 rounded-3xl bg-[var(--bg-card)] border border-[var(--border)] hover:border-emerald-500 transition-all group text-left flex flex-col justify-between">
+          {/* 4. Oral Exam Card */}
+          <button onClick={handleLaunchOralFromSelection} className="p-5 sm:p-6 rounded-3xl bg-[var(--bg-card)] border border-[var(--border)] hover:border-rose-500 transition-all group text-left flex flex-col justify-between">
             <div>
-              <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 text-emerald-500 flex items-center justify-center mb-4 group-hover:scale-110 transition-transform"><GraduationCap size={26} /></div>
-              <h3 className="text-lg font-bold mb-1.5 text-[var(--text-main)]">{t('cardStudy.modeQuiz')}</h3>
-              <p className="text-xs text-[var(--text-muted)] leading-relaxed mb-4">{t('cardStudy.descQuiz')}</p>
-            </div>
-            <div className="text-xs font-bold text-emerald-400 flex items-center gap-1 pt-3 border-t border-[var(--border)]"><Check size={13} /> 0–30 + Weak-Spot</div>
-          </button>
-
-          <button onClick={handleLaunchOralFromSelection} className="p-6 rounded-3xl bg-[var(--bg-card)] border border-[var(--border)] hover:border-rose-500 transition-all group text-left flex flex-col justify-between">
-            <div>
-              <div className="w-12 h-12 rounded-2xl bg-rose-500/10 text-rose-400 flex items-center justify-center mb-4 group-hover:scale-110 transition-transform"><Mic size={26} /></div>
+              <div className="w-12 h-12 rounded-2xl bg-rose-500/10 text-rose-400 flex items-center justify-center mb-4 group-hover:scale-105 transition-transform"><Mic size={26} /></div>
               <h3 className="text-lg font-bold mb-1.5 text-[var(--text-main)]">{isIt ? 'Esame Orale AI' : 'AI Oral Exam'}</h3>
-              <p className="text-xs text-[var(--text-muted)] leading-relaxed mb-4">{isIt ? 'Interrogazione vocale adattiva con professore AI e rubrica /30.' : 'Adaptive voice interrogation with AI professor & /30 rubric.'}</p>
+              <p className="text-xs text-[var(--text-muted)] leading-relaxed mb-4">{isIt ? 'Interrogazione vocale adattiva con professore AI, allegati live e rubrica /30.' : 'Adaptive voice interrogation with AI professor, live attachments & /30 rubric.'}</p>
             </div>
-            <div className="text-xs font-bold text-rose-400 flex items-center gap-1 pt-3 border-t border-[var(--border)]"><Check size={13} /> {isIt ? 'Voce + Lacune' : 'Voice + Gaps'}</div>
+            <div className="text-xs font-bold text-rose-400 flex items-center gap-1 pt-3 border-t border-[var(--border)]"><Check size={13} /> {isIt ? 'Voce + Media + Lacune' : 'Voice + Media + Gaps'}</div>
           </button>
         </div>
 
         <button onClick={resetAll} className="mt-7 text-[var(--text-muted)] hover:text-rose-500 flex items-center justify-center gap-2 text-sm">
           <X size={16} /> {t('cardStudy.cancel')}
         </button>
+
+        <VaultPickerModal
+          open={vaultPickerOpen && vaultPickerMode === 'selection'}
+          onClose={() => setVaultPickerOpen(false)}
+          selectedIds={selectedVaultDocs.map(d => d.id)}
+          onConfirm={(docs) => {
+            setSelectedVaultDocs(docs);
+            if (!topicFocus && docs[0]) setTopicFocus(docs[0].title);
+            if (docs[0]?.testId && !genLinkTestId) setGenLinkTestId(docs[0].testId);
+          }}
+        />
       </div>
     );
   }
@@ -1960,25 +2105,89 @@ const CardStudy = () => {
   }
 
   // =========================================================================
-  // VIEW 5: WRITTEN SIMULATED EXAM (with visible error banner & exit confirm)
+  // VIEW 5: WRITTEN SIMULATED EXAM (Portal-fixed footer, Coding/OS support, Section & Points)
   // =========================================================================
   if (mode === 'quiz_taking') {
     const progressPercent = questions.length > 0 ? Math.round((answeredCount / questions.length) * 100) : 0;
+    const totalPoints = questions.reduce((sum, q) => sum + (typeof q.points === 'number' && q.points > 0 ? q.points : 0), 0);
+
+    const handleCodeKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>, qId: number) => {
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        const el = e.currentTarget;
+        const start = el.selectionStart;
+        const end = el.selectionEnd;
+        const val = userAnswers[qId] || '';
+        const nextVal = val.slice(0, start) + '  ' + val.slice(end);
+        setUserAnswers(prev => ({ ...prev, [qId]: nextVal }));
+        requestAnimationFrame(() => {
+          el.selectionStart = el.selectionEnd = start + 2;
+        });
+      }
+    };
+
+    const footerBar = createPortal(
+      <div
+        className={`fixed bottom-[calc(4.25rem+env(safe-area-inset-bottom))] md:bottom-0 right-0 px-4 py-3 bg-[var(--bg-card)]/95 backdrop-blur-md border-t border-[var(--border)] z-30 shadow-[0_-6px_24px_rgba(0,0,0,0.12)] transition-all duration-300 ${
+          isFocusSessionActive ? 'left-0' : 'left-0 md:left-64'
+        }`}
+      >
+        <div className="max-w-4xl mx-auto flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-1.5 text-xs">
+            <span className="text-[var(--text-muted)] font-mono">{isIt ? 'Sicurezza:' : 'Confidence:'}</span>
+            {(['low', 'medium', 'high'] as const).map(c => (
+              <button
+                key={c}
+                type="button"
+                onClick={() => setQuizConfidence(c)}
+                className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors ${
+                  quizConfidence === c
+                    ? 'bg-violet-600 border-violet-600 text-white shadow-sm'
+                    : 'bg-[var(--bg-input)] border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                }`}
+              >
+                {c === 'low' ? (isIt ? 'Bassa' : 'Low') : c === 'medium' ? (isIt ? 'Media' : 'Med') : (isIt ? 'Alta' : 'High')}
+              </button>
+            ))}
+          </div>
+
+          <button
+            onClick={submitQuiz}
+            className="bg-emerald-600 hover:bg-emerald-700 text-white px-6 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2 shadow-lg shadow-emerald-500/20 ml-auto sm:ml-0"
+          >
+            <CheckCircle size={17} /> {t('cardStudy.submitExam')} ({answeredCount}/{questions.length})
+          </button>
+        </div>
+      </div>,
+      document.body
+    );
 
     return (
-      <div className="px-4 pt-3 pb-28 sm:p-6 md:p-8 max-w-4xl mx-auto min-h-[calc(100dvh-5rem)] md:min-h-screen flex flex-col animate-slide-up">
+      <div className="px-4 pt-3 pb-36 sm:p-6 sm:pb-32 md:p-8 md:pb-28 max-w-4xl mx-auto min-h-[calc(100dvh-5rem)] md:min-h-screen flex flex-col animate-fade-in">
         <div className="mb-6 pb-4 border-b border-[var(--border)]">
-          <div className="flex items-center justify-between mb-3">
-            <div>
-              <h2 className="text-2xl font-bold text-[var(--text-main)] flex items-center gap-3">
-                <FileQuestion className="text-emerald-500" /> {t('cardStudy.modeQuiz')}
+          <div className="flex items-center justify-between mb-3 gap-2">
+            <div className="min-w-0">
+              <h2 className="text-xl sm:text-2xl font-bold text-[var(--text-main)] flex items-center gap-2.5 flex-wrap">
+                {writtenExamMode === 'clone_exam' ? <Copy className="text-cyan-500 shrink-0" size={22} /> : <FileQuestion className="text-emerald-500 shrink-0" size={22} />}
+                <span>
+                  {writtenExamMode === 'clone_exam'
+                    ? (isIt ? 'Esame Simile (Traccia Inedita)' : 'Similar Exam (Original Problems)')
+                    : t('cardStudy.modeQuiz')}
+                </span>
               </h2>
-              <div className="flex items-center gap-2 mt-1">
-                <span className="text-xs font-mono text-emerald-400 font-bold flex items-center gap-1"><Sparkles size={12} /> {questions.length} {t('cardStudy.questionsWord')}</span>
+              <div className="flex items-center gap-2 mt-1 flex-wrap">
+                <span className={`text-xs font-mono font-bold flex items-center gap-1 ${writtenExamMode === 'clone_exam' ? 'text-cyan-500' : 'text-emerald-500'}`}>
+                  <Sparkles size={12} /> {questions.length} {writtenExamMode === 'clone_exam' ? (isIt ? 'esercizi' : 'exercises') : t('cardStudy.questionsWord')}
+                </span>
+                {totalPoints > 0 && (
+                  <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-cyan-500/10 text-cyan-500 border border-cyan-500/25 font-bold">
+                    {totalPoints} pt
+                  </span>
+                )}
                 {topicFocus && <span className="text-xs text-[var(--text-muted)] truncate max-w-xs">• {topicFocus}</span>}
               </div>
             </div>
-            <button onClick={handleConfirmExitQuiz} className="text-[var(--text-muted)] hover:text-rose-500 p-2"><X size={20} /></button>
+            <button onClick={handleConfirmExitQuiz} className="text-[var(--text-muted)] hover:text-rose-500 p-2 shrink-0"><X size={20} /></button>
           </div>
 
           <div className="space-y-1.5">
@@ -1987,68 +2196,117 @@ const CardStudy = () => {
               <span className="font-mono font-bold text-[var(--text-main)]">{progressPercent}%</span>
             </div>
             <div className="w-full h-1.5 bg-[var(--bg-input)] rounded-full overflow-hidden border border-[var(--border)]">
-              <div className="h-full bg-emerald-500 transition-all duration-300 rounded-full" style={{ width: `${progressPercent}%` }} />
+              <div className={`h-full transition-all duration-300 rounded-full ${writtenExamMode === 'clone_exam' ? 'bg-cyan-500' : 'bg-emerald-500'}`} style={{ width: `${progressPercent}%` }} />
             </div>
           </div>
         </div>
 
-        {/* Fixed: Show grading errors visibly inside quiz_taking! */}
+        {/* Show grading errors visibly inside quiz_taking */}
         {error && (
           <div className="mb-5 p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-sm flex items-center gap-3">
             <AlertCircle size={18} className="shrink-0" /> <span>{error}</span>
           </div>
         )}
 
-        <div className="space-y-6 pb-24">
-          {questions.map((q, idx) => (
-            <div key={q.id} className="bg-[var(--bg-card)] p-5 sm:p-6 rounded-2xl border border-[var(--border)] shadow-sm">
-              <div className="flex items-start justify-between gap-3 mb-4">
-                <div className="flex items-start gap-3 flex-1">
-                  <span className="bg-emerald-500/10 text-emerald-500 w-8 h-8 flex items-center justify-center rounded-lg font-bold text-sm border border-emerald-500/20 shrink-0">{idx + 1}</span>
-                  <div className="text-base sm:text-lg font-medium text-[var(--text-main)] pt-0.5 flex-1 leading-snug"><RichText content={q.question} /></div>
+        <div className="space-y-6">
+          {questions.map((q, idx) => {
+            const isCodeExercise = Boolean(q.isCoding || q.starterCode);
+            return (
+              <div key={q.id} className="bg-[var(--bg-card)] p-5 sm:p-6 rounded-2xl border border-[var(--border)] shadow-sm">
+                {q.section && (
+                  <div className="mb-2.5 flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-xs font-bold uppercase tracking-wider text-cyan-500">
+                      {q.section}
+                    </span>
+                  </div>
+                )}
+
+                <div className="flex items-start justify-between gap-3 mb-4">
+                  <div className="flex items-start gap-3 flex-1 min-w-0">
+                    <span className={`w-8 h-8 flex items-center justify-center rounded-lg font-bold text-sm border shrink-0 ${
+                      writtenExamMode === 'clone_exam'
+                        ? 'bg-cyan-500/10 text-cyan-500 border-cyan-500/25'
+                        : 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20'
+                    }`}>
+                      {idx + 1}
+                    </span>
+                    <div className="text-base sm:text-[17px] font-medium text-[var(--text-main)] pt-0.5 flex-1 min-w-0 leading-relaxed">
+                      <RichText content={q.question} />
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                    {typeof q.points === 'number' && q.points > 0 && (
+                      <span className="text-[10px] font-mono font-bold px-2 py-1 rounded bg-cyan-500/10 text-cyan-500 border border-cyan-500/25">
+                        {q.points} pt
+                      </span>
+                    )}
+                    {isCodeExercise && (
+                      <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-1 rounded bg-violet-500/10 text-violet-400 border border-violet-500/25 inline-flex items-center gap-1">
+                        <Code2 size={11} /> {isIt ? 'Codice' : 'Code'}
+                      </span>
+                    )}
+                    <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-1 rounded bg-[var(--bg-input)] text-[var(--text-muted)] border border-[var(--border)]">
+                      {q.type === 'multiple_choice' ? t('cardStudy.multipleChoice') : t('cardStudy.openEnded')}
+                    </span>
+                  </div>
                 </div>
-                <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-1 rounded bg-[var(--bg-input)] text-[var(--text-muted)] border border-[var(--border)] shrink-0">
-                  {q.type === 'multiple_choice' ? t('cardStudy.multipleChoice') : t('cardStudy.openEnded')}
-                </span>
+
+                {q.type === 'multiple_choice' ? (
+                  <div className="grid grid-cols-1 gap-2.5 sm:pl-11">
+                    {q.options?.map((opt, i) => {
+                      const isSelected = userAnswers[q.id] === opt;
+                      return (
+                        <label key={i} className={`flex items-center gap-3 p-3.5 rounded-xl border cursor-pointer transition-all ${isSelected ? 'bg-emerald-500/10 border-emerald-500' : 'bg-[var(--bg-input)] border-[var(--border)] hover:border-[var(--text-muted)]'}`}>
+                          <input type="radio" name={`q-${q.id}`} className="hidden" checked={isSelected} onChange={() => setUserAnswers(prev => ({ ...prev, [q.id]: opt }))} />
+                          <div className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 ${isSelected ? 'border-emerald-500' : 'border-[var(--text-muted)]'}`}>
+                            {isSelected && <div className="w-3 h-3 rounded-full bg-emerald-500" />}
+                          </div>
+                          <span className="text-sm text-[var(--text-main)] flex-1"><RichText content={opt} /></span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="sm:pl-11 space-y-2">
+                    {q.starterCode && (
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="text-[11px] font-mono text-[var(--text-muted)]">
+                          {isIt ? 'Tab indenta 2 spazi · trascina l’angolo per espandere' : 'Tab indents 2 spaces · drag corner to resize'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setUserAnswers(prev => ({
+                            ...prev,
+                            [q.id]: prev[q.id]?.trim() ? `${prev[q.id]}\n\n${q.starterCode}` : (q.starterCode || '')
+                          }))}
+                          className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-500 text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors"
+                        >
+                          <Code2 size={12} /> {isIt ? 'Inserisci codice base' : 'Insert starter code'}
+                        </button>
+                      </div>
+                    )}
+                    <textarea
+                      spellCheck={!isCodeExercise}
+                      onKeyDown={(e) => handleCodeKeyDown(e, q.id)}
+                      className={`w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-xl p-4 text-sm text-[var(--text-main)] focus:border-emerald-500 outline-none font-mono leading-relaxed resize-y ${
+                        isCodeExercise || writtenExamMode === 'clone_exam' ? 'min-h-[13rem]' : 'min-h-[8rem]'
+                      }`}
+                      placeholder={
+                        isCodeExercise
+                          ? (isIt ? 'Scrivi qui il tuo codice, pseudocodice o soluzione (Tab per indentare)...' : 'Write your code or solution here (Tab to indent)...')
+                          : t('cardStudy.openEndedPlaceholder')
+                      }
+                      value={userAnswers[q.id] || ''}
+                      onChange={(e) => setUserAnswers(prev => ({ ...prev, [q.id]: e.target.value }))}
+                    />
+                  </div>
+                )}
               </div>
-
-              {q.type === 'multiple_choice' ? (
-                <div className="grid grid-cols-1 gap-2.5 sm:pl-11">
-                  {q.options?.map((opt, i) => {
-                    const isSelected = userAnswers[q.id] === opt;
-                    return (
-                      <label key={i} className={`flex items-center gap-3 p-3.5 rounded-xl border cursor-pointer transition-all ${isSelected ? 'bg-emerald-500/10 border-emerald-500' : 'bg-[var(--bg-input)] border-[var(--border)] hover:border-[var(--text-muted)]'}`}>
-                        <input type="radio" name={`q-${q.id}`} className="hidden" checked={isSelected} onChange={() => setUserAnswers(prev => ({ ...prev, [q.id]: opt }))} />
-                        <div className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 ${isSelected ? 'border-emerald-500' : 'border-[var(--text-muted)]'}`}>
-                          {isSelected && <div className="w-3 h-3 rounded-full bg-emerald-500" />}
-                        </div>
-                        <span className="text-sm text-[var(--text-main)] flex-1"><RichText content={opt} /></span>
-                      </label>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div className="sm:pl-11">
-                  <textarea className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-xl p-4 text-sm text-[var(--text-main)] focus:border-emerald-500 outline-none h-32 resize-none font-mono" placeholder={t('cardStudy.openEndedPlaceholder')} value={userAnswers[q.id] || ''} onChange={(e) => setUserAnswers(prev => ({ ...prev, [q.id]: e.target.value }))} />
-                </div>
-              )}
-            </div>
-          ))}
+            );
+          })}
         </div>
 
-        <div className={`fixed bottom-[calc(4.25rem+env(safe-area-inset-bottom))] md:bottom-0 right-0 p-3 sm:p-4 bg-[var(--bg-card)]/95 backdrop-blur-md border-t border-[var(--border)] z-20 flex flex-wrap items-center justify-center gap-3 shadow-2xl transition-all duration-300 ${isFocusSessionActive ? 'left-0' : 'left-0 md:left-64'}`}>
-          <div className="flex items-center gap-1.5 text-xs">
-            <span className="text-[var(--text-muted)] font-mono">{isIt ? 'Sicurezza:' : 'Confidence:'}</span>
-            {(['low', 'medium', 'high'] as const).map(c => (
-              <button key={c} type="button" onClick={() => setQuizConfidence(c)} className={`px-2 py-1 rounded-lg border text-[11px] font-bold ${quizConfidence === c ? 'bg-violet-500/20 border-violet-500 text-violet-300' : 'bg-[var(--bg-input)] border-[var(--border)] text-[var(--text-muted)]'}`}>
-                {c === 'low' ? (isIt ? 'Bassa' : 'Low') : c === 'medium' ? (isIt ? 'Media' : 'Med') : (isIt ? 'Alta' : 'High')}
-              </button>
-            ))}
-          </div>
-          <button onClick={submitQuiz} className="bg-emerald-600 hover:bg-emerald-700 text-white px-7 py-2.5 rounded-xl font-bold flex items-center gap-2 shadow-lg shadow-emerald-500/20">
-            <CheckCircle size={18} /> {t('cardStudy.submitExam')} ({answeredCount}/{questions.length})
-          </button>
-        </div>
+        {footerBar}
       </div>
     );
   }
@@ -2063,33 +2321,45 @@ const CardStudy = () => {
       <div className="px-4 pt-3 pb-12 sm:p-6 md:p-8 max-w-4xl mx-auto min-h-[calc(100dvh-5rem)] md:min-h-screen animate-fade-in">
         <div className="bg-[var(--bg-card)] p-5 sm:p-8 rounded-3xl border border-[var(--border)] text-center mb-6 relative overflow-hidden">
           <div className="absolute top-0 left-0 w-full h-2 bg-gradient-to-r from-rose-500 via-amber-500 to-emerald-500" />
-          <h2 className="text-sm font-bold text-[var(--text-muted)] uppercase tracking-widest mb-2">{t('cardStudy.score')}</h2>
+          <h2 className="text-sm font-bold text-[var(--text-muted)] uppercase tracking-widest mb-2">
+            {writtenExamMode === 'clone_exam' ? (isIt ? 'Esito Esame Simile' : 'Similar Exam Score') : t('cardStudy.score')}
+          </h2>
           <div className="text-6xl font-bold text-[var(--text-main)] mb-4 flex items-center justify-center gap-2">
             {evaluation.score > 30 ? '30L' : evaluation.score}<span className="text-2xl text-[var(--text-muted)]">/30</span>
           </div>
           <p className="text-sm max-w-lg mx-auto bg-[var(--bg-input)] p-3 rounded-lg text-[var(--text-main)] italic">"{evaluation.overallFeedback}"</p>
 
-          {/* WEAK-SPOT FLYWHEEL CTA */}
-          {missedCount > 0 && (
-            <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+          {/* WEAK-SPOT FLYWHEEL + RETRY SIMILAR EXAM CTA */}
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+            {writtenExamMode === 'clone_exam' && (
               <button
-                disabled={savedQuizMistakeCards}
-                onClick={handleCreateFlashcardsFromMissed}
-                className="px-4 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-2 shadow-lg shadow-violet-500/20"
+                onClick={() => handleGenerateQuiz('clone_exam')}
+                className="px-4 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold flex items-center gap-2 shadow-lg shadow-cyan-500/20"
               >
-                <Layers size={15} />
-                {savedQuizMistakeCards
-                  ? (isIt ? 'Flashcard create!' : 'Flashcards created!')
-                  : (isIt ? `Crea Flashcard dalle ${missedCount} domande sbagliate` : `Create Flashcards from ${missedCount} Missed Questions`)}
+                <RefreshCw size={15} /> {isIt ? 'Genera un altro Esame Simile (Nuovi Esercizi)' : 'Generate Another Similar Exam'}
               </button>
-              <button
-                onClick={handleDrillMistakesInCoach}
-                className="px-4 py-2.5 rounded-xl bg-[var(--bg-input)] hover:bg-violet-500/15 border border-violet-500/35 text-violet-300 text-xs font-bold flex items-center gap-2"
-              >
-                <MessageSquare size={15} /> {isIt ? 'Ripassa errori con AI Coach' : 'Drill Mistakes with AI Coach'}
-              </button>
-            </div>
-          )}
+            )}
+            {missedCount > 0 && (
+              <>
+                <button
+                  disabled={savedQuizMistakeCards}
+                  onClick={handleCreateFlashcardsFromMissed}
+                  className="px-4 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-2 shadow-lg shadow-violet-500/20"
+                >
+                  <Layers size={15} />
+                  {savedQuizMistakeCards
+                    ? (isIt ? 'Flashcard create!' : 'Flashcards created!')
+                    : (isIt ? `Crea Flashcard dalle ${missedCount} domande sbagliate` : `Create Flashcards from ${missedCount} Missed Questions`)}
+                </button>
+                <button
+                  onClick={handleDrillMistakesInCoach}
+                  className="px-4 py-2.5 rounded-xl bg-[var(--bg-input)] hover:bg-violet-500/15 border border-violet-500/35 text-violet-400 text-xs font-bold flex items-center gap-2"
+                >
+                  <MessageSquare size={15} /> {isIt ? 'Ripassa errori con AI Coach' : 'Drill Mistakes with AI Coach'}
+                </button>
+              </>
+            )}
+          </div>
         </div>
 
         <h3 className="text-xl font-bold text-[var(--text-main)] mb-5 flex items-center gap-2"><FileText size={20} className="text-violet-500" /> {t('cardStudy.feedback')}</h3>
@@ -2098,18 +2368,35 @@ const CardStudy = () => {
           {questions.map((q, idx) => {
             const correction = Array.isArray(evaluation.corrections) ? evaluation.corrections.find(c => c.questionId === q.id) : null;
             if (!correction) return null;
+            const maxPt = correction.maxPoints ?? q.points;
             return (
               <div key={q.id} className={`p-5 sm:p-6 rounded-2xl border ${correction.isCorrect ? 'bg-emerald-500/5 border-emerald-500/30' : 'bg-rose-500/5 border-rose-500/30'}`}>
-                <div className="flex justify-between items-start mb-3">
-                  <div className="font-bold text-[var(--text-main)] flex-1 pr-4">
-                    <span className="text-xs font-mono text-[var(--text-muted)] mr-2">#{idx + 1}</span>
+                <div className="flex justify-between items-start gap-3 mb-3">
+                  <div className="font-bold text-[var(--text-main)] flex-1 min-w-0">
+                    <div className="flex items-center gap-2 mb-1 flex-wrap">
+                      <span className="text-xs font-mono text-[var(--text-muted)]">#{idx + 1}</span>
+                      {q.section && <span className="text-xs font-bold text-cyan-500">{q.section}</span>}
+                    </div>
                     <RichText content={q.question} />
                   </div>
-                  {correction.isCorrect ? <CheckCircle className="text-emerald-500 shrink-0" size={22} /> : <X className="text-rose-500 shrink-0" size={22} />}
+                  <div className="flex items-center gap-2 shrink-0">
+                    {typeof correction.pointsEarned === 'number' && typeof maxPt === 'number' && maxPt > 0 && (
+                      <span className={`text-xs font-mono font-bold px-2.5 py-1 rounded-lg border ${
+                        correction.isCorrect ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/30' : 'bg-amber-500/10 text-amber-500 border-amber-500/30'
+                      }`}>
+                        {correction.pointsEarned}/{maxPt} pt
+                      </span>
+                    )}
+                    {correction.isCorrect ? <CheckCircle className="text-emerald-500 shrink-0" size={22} /> : <X className="text-rose-500 shrink-0" size={22} />}
+                  </div>
                 </div>
                 <div className="mb-3 p-3 bg-[var(--bg-card)] rounded-lg border border-[var(--border)]">
                   <span className="text-xs font-bold text-[var(--text-muted)] uppercase block mb-1">{t('cardStudy.yourAnswer')}</span>
-                  <div className={`text-sm ${correction.isCorrect ? 'text-emerald-500' : 'text-rose-500'}`}><RichText content={userAnswers[q.id] || '—'} /></div>
+                  {q.isCoding || q.starterCode ? (
+                    <pre className="text-xs font-mono whitespace-pre-wrap overflow-x-auto text-[var(--text-main)]">{userAnswers[q.id] || '—'}</pre>
+                  ) : (
+                    <div className={`text-sm ${correction.isCorrect ? 'text-emerald-500' : 'text-rose-500'}`}><RichText content={userAnswers[q.id] || '—'} /></div>
+                  )}
                 </div>
                 {correction.correctAnswer && (
                   <div className="mb-3 p-3 bg-emerald-500/10 rounded-lg border border-emerald-500/20">
@@ -2123,7 +2410,12 @@ const CardStudy = () => {
           })}
         </div>
 
-        <div className="mt-10 text-center">
+        <div className="mt-10 flex flex-wrap items-center justify-center gap-3">
+          {writtenExamMode === 'clone_exam' && (
+            <button onClick={() => handleGenerateQuiz('clone_exam')} className="px-6 py-3 bg-cyan-600 hover:bg-cyan-500 text-white rounded-xl font-bold flex items-center gap-2 shadow-lg shadow-cyan-500/20">
+              <RefreshCw size={16} /> {isIt ? 'Nuova Traccia Simile' : 'New Similar Exam'}
+            </button>
+          )}
           <button onClick={resetAll} className="px-8 py-3 bg-[var(--text-main)] text-[var(--bg-main)] rounded-xl font-bold hover:opacity-90">{t('cardStudy.return')}</button>
         </div>
       </div>

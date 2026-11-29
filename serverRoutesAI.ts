@@ -20,48 +20,241 @@ export interface NextGenRouteDeps {
   liteModel: string;
 }
 
+export function normalizeYouTubeUri(raw: string): string | null {
+  try {
+    const u = new URL(raw.trim());
+    const host = u.hostname.replace(/^www\./i, '').toLowerCase();
+    if (host === 'youtu.be') {
+      const id = u.pathname.replace(/^\/+/, '').split('/')[0];
+      return id ? `https://www.youtube.com/watch?v=${id}` : null;
+    }
+    if (host === 'youtube.com' || host === 'm.youtube.com') {
+      const v = u.searchParams.get('v');
+      if (v) return `https://www.youtube.com/watch?v=${v}`;
+      const match = u.pathname.match(/^\/(shorts|live|embed)\/([^/?#]+)/i);
+      if (match?.[2]) return `https://www.youtube.com/watch?v=${match[2]}`;
+    }
+  } catch {
+    // not a valid URL
+  }
+  return null;
+}
+
+const EXT_TO_MIME: Record<string, string> = {
+  // Documents & Office
+  '.pdf': 'application/pdf',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.doc': 'application/msword',
+  '.dotx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.template',
+  '.odt': 'application/vnd.oasis.opendocument.text',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.odp': 'application/vnd.oasis.opendocument.presentation',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.xls': 'application/vnd.ms-excel',
+  '.ods': 'application/vnd.oasis.opendocument.spreadsheet',
+  // Images
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.heic': 'image/heic',
+  '.heif': 'image/heif',
+  // Video
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.mov': 'video/mov',
+  '.webm': 'video/webm',
+  '.mpeg': 'video/mpeg',
+  '.mpg': 'video/mpg',
+  '.avi': 'video/avi',
+  '.wmv': 'video/wmv',
+  '.flv': 'video/x-flv',
+  '.3gp': 'video/3gpp',
+  '.3gpp': 'video/3gpp',
+  // Audio
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.ogg': 'audio/ogg',
+  '.flac': 'audio/flac',
+  '.aiff': 'audio/aiff',
+  '.aif': 'audio/aiff',
+  // Text, data & source code
+  '.txt': 'text/plain',
+  '.md': 'text/plain',
+  '.markdown': 'text/plain',
+  '.csv': 'text/csv',
+  '.tsv': 'text/plain',
+  '.json': 'text/plain',
+  '.html': 'text/html',
+  '.htm': 'text/html',
+  '.xml': 'text/plain',
+  '.css': 'text/plain',
+  '.js': 'text/plain',
+  '.mjs': 'text/plain',
+  '.jsx': 'text/plain',
+  '.ts': 'text/plain',
+  '.tsx': 'text/plain',
+  '.py': 'text/plain',
+  '.java': 'text/plain',
+  '.c': 'text/plain',
+  '.h': 'text/plain',
+  '.cpp': 'text/plain',
+  '.hpp': 'text/plain',
+  '.cs': 'text/plain',
+  '.go': 'text/plain',
+  '.rs': 'text/plain',
+  '.sql': 'text/plain',
+  '.sh': 'text/plain',
+  '.yaml': 'text/plain',
+  '.yml': 'text/plain',
+  '.tex': 'text/plain',
+  '.r': 'text/plain',
+  '.ipynb': 'text/plain',
+};
+
+const MIME_TO_EXT: Record<string, string> = {
+  'application/pdf': '.pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+  'application/msword': '.doc',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.template': '.dotx',
+  'application/vnd.oasis.opendocument.text': '.odt',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx',
+  'application/vnd.ms-powerpoint': '.ppt',
+  'application/vnd.oasis.opendocument.presentation': '.odp',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
+  'application/vnd.ms-excel': '.xls',
+  'application/vnd.oasis.opendocument.spreadsheet': '.ods',
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'image/heic': '.heic',
+  'image/heif': '.heif',
+  'video/mp4': '.mp4',
+  'video/mov': '.mov',
+  'video/webm': '.webm',
+  'video/mpeg': '.mpeg',
+  'video/mpg': '.mpg',
+  'video/avi': '.avi',
+  'video/wmv': '.wmv',
+  'video/x-flv': '.flv',
+  'video/3gpp': '.3gp',
+  'audio/webm': '.webm',
+  'audio/mp4': '.m4a',
+  'audio/mpeg': '.mp3',
+  'audio/wav': '.wav',
+  'audio/aac': '.aac',
+  'audio/ogg': '.ogg',
+  'audio/flac': '.flac',
+  'audio/aiff': '.aiff',
+  'text/plain': '.txt',
+  'text/csv': '.csv',
+  'text/html': '.html',
+};
+
+export function normalizeMediaMimeType(rawMime?: string, fileName?: string): string {
+  const clean = String(rawMime || '').split(';')[0].trim().toLowerCase();
+  const ext = fileName ? path.extname(fileName).toLowerCase() : '';
+
+  // Normalize browser quirks to Gemini-supported MIME types
+  if (clean === 'video/quicktime') return 'video/mov';
+  if (clean === 'video/x-msvideo') return 'video/avi';
+  if (clean === 'video/x-ms-wmv') return 'video/wmv';
+  if (clean === 'video/x-m4v') return 'video/mp4';
+  if (clean === 'audio/x-m4a' || clean === 'audio/m4a') return 'audio/mp4';
+  if (clean === 'audio/x-wav' || clean === 'audio/wave') return 'audio/wav';
+  if (clean === 'audio/mp3') return 'audio/mpeg';
+  if (clean === 'image/jpg') return 'image/jpeg';
+
+  // Code/markdown/json text formats are most reliably accepted as text/plain by Gemini Files API
+  if (
+    clean === 'text/markdown' ||
+    clean === 'application/json' ||
+    clean === 'application/javascript' ||
+    clean === 'text/javascript' ||
+    clean === 'application/xml' ||
+    clean === 'text/xml' ||
+    clean.startsWith('text/x-')
+  ) {
+    return 'text/plain';
+  }
+
+  if (clean && clean !== 'application/octet-stream' && clean !== 'binary/octet-stream') {
+    return clean;
+  }
+
+  if (ext && EXT_TO_MIME[ext]) {
+    return EXT_TO_MIME[ext];
+  }
+
+  return 'application/pdf';
+}
+
 export function buildMediaParts(
   files: any[] = [],
-  fileUris: { uri: string; mimeType: string }[] = [],
+  fileUris: { uri: string; mimeType?: string }[] = [],
   getFilePart: (base64: string, mimeType: string) => any
 ): any[] {
   const parts: any[] = [];
   if (Array.isArray(fileUris)) {
     for (const f of fileUris) {
-      if (f?.uri && f?.mimeType) {
-        parts.push({ fileData: { fileUri: f.uri, mimeType: f.mimeType } });
+      if (!f?.uri) continue;
+      const ytUrl = normalizeYouTubeUri(f.uri);
+      if (ytUrl) {
+        parts.push({ fileData: { fileUri: ytUrl } });
+      } else if (f.mimeType) {
+        parts.push({ fileData: { fileUri: f.uri, mimeType: normalizeMediaMimeType(f.mimeType) } });
       }
     }
   }
   if (Array.isArray(files)) {
     for (const f of files) {
-      if (f?.uri && f?.mimeType) {
-        parts.push({ fileData: { fileUri: f.uri, mimeType: f.mimeType } });
+      if (f?.uri) {
+        const ytUrl = normalizeYouTubeUri(f.uri);
+        if (ytUrl) {
+          parts.push({ fileData: { fileUri: ytUrl } });
+        } else if (f.mimeType) {
+          parts.push({ fileData: { fileUri: f.uri, mimeType: normalizeMediaMimeType(f.mimeType) } });
+        }
       } else if (f?.base64 && f?.mimeType) {
-        parts.push(getFilePart(f.base64, f.mimeType));
+        parts.push(getFilePart(f.base64, normalizeMediaMimeType(f.mimeType)));
       }
     }
   }
   return parts;
 }
 
-function writeTempFileFromBase64(base64: string, mimeType: string, prefix = 'mindflow'): string {
-  const extMap: Record<string, string> = {
-    'application/pdf': '.pdf',
-    'image/png': '.png',
-    'image/jpeg': '.jpg',
-    'image/webp': '.webp',
-    'audio/webm': '.webm',
-    'audio/mp4': '.m4a',
-    'audio/mpeg': '.mp3',
-    'audio/wav': '.wav',
-    'audio/ogg': '.ogg',
-    'text/plain': '.txt',
-  };
-  const ext = extMap[mimeType] || '.bin';
-  const filePath = path.join(os.tmpdir(), `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}${ext}`);
+function makeTempFilePath(mimeType: string, prefix = 'mindflow', fileName?: string): string {
+  const fromMime = MIME_TO_EXT[mimeType];
+  const rawExt = fileName ? path.extname(fileName).toLowerCase().replace(/[^a-z0-9.]/g, '') : '';
+  const ext = fromMime || (rawExt && rawExt.length <= 8 ? rawExt : '.bin');
+  return path.join(os.tmpdir(), `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}${ext}`);
+}
+
+function writeTempFileFromBase64(base64: string, mimeType: string, prefix = 'mindflow', fileName?: string): string {
+  const filePath = makeTempFilePath(mimeType, prefix, fileName);
   fs.writeFileSync(filePath, Buffer.from(base64, 'base64'));
   return filePath;
+}
+
+async function waitForGeminiFileActive(ai: GoogleGenAI, uploaded: any, maxWaitMs = 120_000): Promise<any> {
+  let current = uploaded;
+  const startedAt = Date.now();
+  while (current?.name && String(current.state || '').toUpperCase() === 'PROCESSING') {
+    if (Date.now() - startedAt > maxWaitMs) {
+      throw new Error('File processing on Gemini timed out. Try a shorter video or smaller file.');
+    }
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    current = await ai.files.get({ name: current.name });
+  }
+  if (String(current?.state || '').toUpperCase() === 'FAILED') {
+    throw new Error('Gemini could not process this file format. Please check that the file is not corrupted.');
+  }
+  return current;
 }
 
 export function registerNextGenAIRoutes(app: Express, deps: NextGenRouteDeps) {
@@ -76,7 +269,7 @@ export function registerNextGenAIRoutes(app: Express, deps: NextGenRouteDeps) {
     primaryModel,
   } = deps;
 
-  // 1. Gemini Files API Upload (Knowledge Vault shared PDF/image caching for 48h)
+  // 1a. Gemini Files API Upload via JSON base64 (Knowledge Vault / small-medium files, 48h cache)
   app.post('/api/gemini/files/upload', async (req: Request, res: Response) => {
     let tmpPath: string | null = null;
     try {
@@ -85,19 +278,113 @@ export function registerNextGenAIRoutes(app: Express, deps: NextGenRouteDeps) {
         return res.status(400).json({ error: 'base64 file payload is required.' });
       }
 
+      const normalizedMime = normalizeMediaMimeType(mimeType, displayName);
       const ai = getClient();
-      tmpPath = writeTempFileFromBase64(base64, mimeType, 'vault');
+      tmpPath = writeTempFileFromBase64(base64, normalizedMime, 'vault', displayName);
 
       const uploaded = await ai.files.upload({
         file: tmpPath,
-        config: { mimeType, displayName: String(displayName).slice(0, 120) },
+        config: { mimeType: normalizedMime, displayName: String(displayName).slice(0, 120) },
       });
+      const ready = await waitForGeminiFileActive(ai, uploaded);
 
       const expiresAt = Date.now() + 46 * 60 * 60 * 1000; // ~46h safe margin before 48h TTL
       res.json({
-        uri: uploaded.uri,
-        name: uploaded.name,
-        mimeType: uploaded.mimeType || mimeType,
+        uri: ready.uri,
+        name: ready.name,
+        mimeType: ready.mimeType || normalizedMime,
+        state: ready.state || 'ACTIVE',
+        expiresAt,
+      });
+    } catch (err: any) {
+      const mapped = mapApiError(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    } finally {
+      if (tmpPath) {
+        try { fs.unlinkSync(tmpPath); } catch {}
+      }
+    }
+  });
+
+  // 1b. Streaming Raw Binary Upload to Gemini Files API (supports videos, audio, large PDFs/Office up to 200 MB with ~0 RAM overhead)
+  app.post('/api/gemini/files/upload-raw', async (req: Request, res: Response) => {
+    const MAX_RAW_BYTES = 200 * 1024 * 1024; // 200 MB
+    let tmpPath: string | null = null;
+    try {
+      const rawNameHeader = String(req.headers['x-file-name'] || 'study-media');
+      let displayName = 'study-media';
+      try {
+        displayName = decodeURIComponent(rawNameHeader).slice(0, 140) || 'study-media';
+      } catch {
+        displayName = rawNameHeader.slice(0, 140) || 'study-media';
+      }
+
+      const rawMimeHeader = String(req.headers['x-file-mime'] || '');
+      const normalizedMime = normalizeMediaMimeType(rawMimeHeader, displayName);
+
+      const declaredLen = Number(req.headers['content-length'] || 0);
+      if (declaredLen > MAX_RAW_BYTES) {
+        return res.status(413).json({ error: 'File troppo grande (massimo 200 MB).' });
+      }
+
+      tmpPath = makeTempFilePath(normalizedMime, 'media_raw', displayName);
+
+      // Stream request body directly to temp file on disk
+      const bytesWritten = await new Promise<number>((resolve, reject) => {
+        const ws = fs.createWriteStream(tmpPath!);
+        let total = 0;
+        let settled = false;
+        const fail = (err: Error) => {
+          if (settled) return;
+          settled = true;
+          try { ws.destroy(); } catch {}
+          reject(err);
+        };
+
+        req.on('data', (chunk: Buffer) => {
+          total += chunk.length;
+          if (total > MAX_RAW_BYTES) {
+            req.pause();
+            fail(Object.assign(new Error('File troppo grande (massimo 200 MB).'), { status: 413 }));
+            return;
+          }
+          if (!ws.write(chunk)) {
+            req.pause();
+            ws.once('drain', () => req.resume());
+          }
+        });
+        req.on('end', () => {
+          if (!settled) ws.end();
+        });
+        req.on('aborted', () => fail(new Error('Upload interrotto dal client.')));
+        req.on('error', (err) => fail(err));
+        ws.on('error', (err) => fail(err));
+        ws.on('finish', () => {
+          if (!settled) {
+            settled = true;
+            resolve(total);
+          }
+        });
+      });
+
+      if (bytesWritten === 0) {
+        return res.status(400).json({ error: 'Empty file body.' });
+      }
+
+      const ai = getClient();
+      const uploaded = await ai.files.upload({
+        file: tmpPath,
+        config: { mimeType: normalizedMime, displayName },
+      });
+      const ready = await waitForGeminiFileActive(ai, uploaded);
+
+      const expiresAt = Date.now() + 46 * 60 * 60 * 1000;
+      res.json({
+        uri: ready.uri,
+        name: ready.name,
+        mimeType: ready.mimeType || normalizedMime,
+        state: ready.state || 'ACTIVE',
+        sizeBytes: bytesWritten,
         expiresAt,
       });
     } catch (err: any) {
@@ -346,7 +633,7 @@ Rules:
     }
   });
 
-  // 5. Real-Time Oral Exam Simulator ("Simulazione Orale AI")
+  // 5. Real-Time Multimodal Oral Exam Simulator ("Simulazione Orale AI")
   app.post('/api/gemini/oral-exam', async (req: Request, res: Response) => {
     try {
       const {
@@ -355,6 +642,8 @@ Rules:
         topic = '',
         files = [],
         fileUris = [],
+        turnFiles = [],
+        turnFileUris = [],
         transcript = [], // [{ role: 'professor' | 'student', text: string }]
         studentAnswer = '',
         language = 'it',
@@ -362,6 +651,9 @@ Rules:
 
       const lang = language === 'it' ? 'ITALIANO' : 'ENGLISH';
       const mediaParts = buildMediaParts(files, fileUris, getFilePart);
+      const turnMediaParts = buildMediaParts(turnFiles, turnFileUris, getFilePart);
+      const hasStudyMedia = mediaParts.length > 0;
+      const hasTurnMedia = turnMediaParts.length > 0;
 
       const personaRules: Record<string, string> = {
         strict: 'You are a rigorous, demanding Italian university professor. Press for exact definitions, theorem hypotheses, formulas, and counterexamples. Point out imprecision directly.',
@@ -375,13 +667,21 @@ Rules:
             .join('\n')
         : '';
 
+      const normalizeRubricScore = (v: unknown, fallback = 7): number => {
+        const n = Number(v);
+        if (!Number.isFinite(n)) return fallback;
+        if (n > 10) return Math.max(0, Math.min(10, Math.round(n / 10)));
+        return Math.max(0, Math.min(10, Math.round(n)));
+      };
+
       if (action === 'finish') {
         const evalPrompt = `${personaRules[persona] || personaRules.socratic}
 Language: ${lang}.
-Topic: ${topic || 'Study Material'}
+Topic: ${topic || 'Attached Study Material'}
+${hasStudyMedia ? 'Reference materials (PDFs, images, slides, videos, audio, and/or notes) are attached above. Evaluate accuracy strictly against them.' : ''}
 
-Evaluate the completed ORAL UNIVERSITY EXAM below objectively on the Italian 0-30 scale (30+ means 30 e Lode worthy).
-Provide detailed rubric scores (0-100 each) for: clarity, rigor, connections, completeness.
+Evaluate the completed ORAL UNIVERSITY EXAM below objectively on the Italian 0-30 scale (30 means 30/30 or 30 e Lode worthy).
+Provide detailed rubric scores on a 0-10 integer scale (0 = absent, 10 = mastery) for: clarity, rigor, connections, completeness.
 Identify exact weak concepts/missed topics, and generate targeted high-yield active-recall flashcards ONLY for the gaps/hesitations shown by the student.
 
 ORAL EXAM TRANSCRIPT:
@@ -428,9 +728,14 @@ ${historyText || '(No answers given)'}`;
 
         const parsed = parseJSON(response.text || '{}') || {};
         return res.json({
-          score: typeof parsed.score === 'number' ? parsed.score : 18,
+          score: typeof parsed.score === 'number' ? Math.max(0, Math.min(30, Math.round(parsed.score))) : 18,
           overallFeedback: parsed.overallFeedback || '',
-          rubric: parsed.rubric || { clarity: 70, rigor: 70, connections: 70, completeness: 70 },
+          rubric: {
+            clarity: normalizeRubricScore(parsed.rubric?.clarity, 7),
+            rigor: normalizeRubricScore(parsed.rubric?.rigor, 7),
+            connections: normalizeRubricScore(parsed.rubric?.connections, 7),
+            completeness: normalizeRubricScore(parsed.rubric?.completeness, 7),
+          },
           missedTopics: Array.isArray(parsed.missedTopics) ? parsed.missedTopics : [],
           gapFlashcards: Array.isArray(parsed.gapFlashcards) ? parsed.gapFlashcards : [],
         });
@@ -438,27 +743,35 @@ ${historyText || '(No answers given)'}`;
 
       // 'start' or 'turn'
       const turnCount = Array.isArray(transcript)
-        ? transcript.filter((m: any) => m.role === 'student').length + (studentAnswer ? 1 : 0)
+        ? transcript.filter((m: any) => m.role === 'student').length + (studentAnswer || hasTurnMedia ? 1 : 0)
         : 0;
+
+      const mediaGuidance = hasStudyMedia
+        ? '\nMULTIMODAL EXAM MATERIAL: The student attached study materials above (PDFs, Office slides/docs, images, diagrams, video/YouTube lectures, audio recordings, or code/notes). Ground EVERY question directly in these materials—reference specific diagrams, slides, formulas, or key explanations/moments from any attached video or audio.'
+        : '';
+
+      const turnAttachmentNote = hasTurnMedia
+        ? '\nSTUDENT TURN ATTACHMENT: The student also attached file(s)/image(s)/media with their latest answer (included right after the reference materials). Carefully inspect their visual work, derivation, diagram, or file and grade it explicitly!'
+        : '';
 
       const turnPrompt = `${personaRules[persona] || personaRules.socratic}
 Language: ${lang}.
 Topic: ${topic || 'Attached study material'}
-Current student responses so far: ${turnCount}.
+Current student responses so far: ${turnCount}.${mediaGuidance}${turnAttachmentNote}
 
 ${historyText ? `CONVERSATION SO FAR:\n${historyText}\n` : ''}
-${studentAnswer ? `LATEST STUDENT ANSWER:\n${studentAnswer}\n` : ''}
+${studentAnswer ? `LATEST STUDENT ANSWER:\n${studentAnswer}\n` : hasTurnMedia ? 'LATEST STUDENT ANSWER: [Student submitted attached image/file/media without extra text]\n' : ''}
 
 INSTRUCTIONS:
 ${action === 'start'
-  ? '- Greet the student briefly (1 sentence) and ask the FIRST focused, clear oral exam question grounded in the material.'
-  : `- Briefly assess the student's latest answer in 1-2 crisp sentences (note what was right and what was missing/vague).
-- Then ask ONE follow-up probing question (if the answer was incomplete/vague) OR move to a new important concept from the material.
-- Keep your spoken response concise and natural (max ~70-90 words) so it sounds like a real live oral exam!`}
+  ? '- Greet the student briefly (1 sentence) and ask the FIRST focused, clear oral exam question grounded directly in the attached material (or topic).'
+  : `- Briefly assess the student's latest answer (and any attached image/file they showed) in 1-2 crisp sentences (note what was right and what was missing/vague).
+- Then ask ONE follow-up probing question (if the answer was incomplete/vague) OR move to a new important concept from the attached material.
+- Keep your spoken response concise and natural (max ~75-95 words) so it sounds like a real live oral exam!`}
 - Also rate the latest answer quality ('none' on start, or 'strong' | 'partial' | 'weak') and note if the exam has covered enough ground (suggestFinish: true after 5+ substantive turns).`;
 
       const response = await generateFastContent({
-        contents: [{ role: 'user', parts: [...mediaParts, { text: turnPrompt }] }],
+        contents: [{ role: 'user', parts: [...mediaParts, ...turnMediaParts, { text: turnPrompt }] }],
         preferHighReasoning: true,
         config: {
           responseMimeType: 'application/json',

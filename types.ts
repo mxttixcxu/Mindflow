@@ -322,11 +322,18 @@ export type SoundType =
   | 'whiteNoise' | 'pinkNoise' | 'binauralAlpha' | 'binauralBeta';
 
 // Quiz Types
+export type WrittenExamMode = 'standard' | 'clone_exam';
+export type ExamDifficulty = 'easier' | 'same' | 'harder';
+
 export interface QuizQuestion {
   id: number;
   type: 'multiple_choice' | 'open_ended';
+  section?: string; // e.g., "Esercizio 1 — Sincronizzazione (Monitor)"
+  points?: number; // Point weight (e.g., out of 30)
   question: string;
   options?: string[]; // Only for MC
+  starterCode?: string; // Optional code skeleton / function signature for CS/coding exercises
+  isCoding?: boolean; // Enables code editor styling & Tab indentation
 }
 
 export interface QuizEvaluation {
@@ -335,6 +342,8 @@ export interface QuizEvaluation {
   corrections: {
     questionId: number;
     isCorrect: boolean;
+    pointsEarned?: number;
+    maxPoints?: number;
     feedback: string;
     correctAnswer?: string;
     topic?: string;

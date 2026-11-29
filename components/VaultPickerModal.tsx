@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { VaultDocument } from '../types';
 import { useStudy } from '../context/StudyContext';
 import { idbGetVaultBlob } from '../utils/indexedDb';
 import { uploadToGeminiFiles } from '../services/geminiService';
-import { FolderArchive, X, Check, FileText, Image as ImageIcon, Loader2, Cloud } from 'lucide-react';
+import { FolderArchive, X, Check, FileText, Image as ImageIcon, Cloud, Film, Music, FileSpreadsheet, FileCode } from 'lucide-react';
+import { categorizeMedia } from '../utils/mediaFiles';
 
 /**
  * Ensures a VaultDocument is ready to send to any Gemini endpoint:
@@ -70,6 +71,11 @@ const VaultPickerModal: React.FC<VaultPickerModalProps> = ({
   const [picked, setPicked] = useState<string[]>(selectedIds);
   const isIt = settings.language === 'it';
 
+  useEffect(() => {
+    if (open) setPicked(selectedIds);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
   if (!open) return null;
 
   const toggle = (id: string) => {
@@ -102,6 +108,14 @@ const VaultPickerModal: React.FC<VaultPickerModalProps> = ({
             vaultDocuments.map(doc => {
               const isSelected = picked.includes(doc.id);
               const isCached = Boolean(doc.geminiFileUri && doc.geminiFileExpiresAt && doc.geminiFileExpiresAt > Date.now());
+              const kind = categorizeMedia(doc.mimeType);
+              const iconBoxClass =
+                kind === 'image' ? 'bg-blue-500/15 text-blue-400'
+                  : kind === 'video' ? 'bg-purple-500/15 text-purple-400'
+                  : kind === 'audio' ? 'bg-emerald-500/15 text-emerald-400'
+                  : kind === 'office' ? 'bg-cyan-500/15 text-cyan-400'
+                  : kind === 'text' ? 'bg-slate-500/15 text-slate-400'
+                  : 'bg-amber-500/15 text-amber-400';
               return (
                 <button
                   key={doc.id}
@@ -113,8 +127,8 @@ const VaultPickerModal: React.FC<VaultPickerModalProps> = ({
                       : 'bg-[var(--bg-input)]/60 border-[var(--border)] hover:border-violet-500/30'
                   }`}
                 >
-                  <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${doc.mimeType.startsWith('image/') ? 'bg-blue-500/15 text-blue-400' : 'bg-amber-500/15 text-amber-400'}`}>
-                    {doc.mimeType.startsWith('image/') ? <ImageIcon size={16} /> : <FileText size={16} />}
+                  <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${iconBoxClass}`}>
+                    {kind === 'image' ? <ImageIcon size={16} /> : kind === 'video' ? <Film size={16} /> : kind === 'audio' ? <Music size={16} /> : kind === 'office' ? <FileSpreadsheet size={16} /> : kind === 'text' ? <FileCode size={16} /> : <FileText size={16} />}
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="text-xs font-bold text-[var(--text-main)] truncate">{doc.title}</div>

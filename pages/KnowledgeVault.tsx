@@ -2,14 +2,16 @@ import React, { useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useStudy, generateId } from '../context/StudyContext';
 import { useUI } from '../context/UIContext';
-import { uploadToGeminiFiles } from '../services/geminiService';
+import { uploadFileRawToGemini, uploadToGeminiFiles } from '../services/geminiService';
 import PageHeader from '../components/PageHeader';
 import { VaultDocument } from '../types';
 import {
   FolderArchive, Upload, FileText, Image as ImageIcon, Trash2, MessageSquare,
-  Layers, GraduationCap, Mic, Cloud, Loader2, Search, RefreshCw
+  Layers, GraduationCap, Mic, Cloud, Loader2, Search, RefreshCw,
+  Film, Music, FileSpreadsheet, FileCode
 } from 'lucide-react';
 import { resolveVaultDocumentForAI } from '../components/VaultPickerModal';
+import { ORAL_MEDIA_ACCEPT, inferMediaMimeType, categorizeMedia, fileToBase64 } from '../utils/mediaFiles';
 
 const KnowledgeVault: React.FC = () => {
   const {
@@ -54,28 +56,25 @@ const KnowledgeVault: React.FC = () => {
       }
 
       try {
-        const base64 = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => {
-            const str = String(reader.result || '');
-            resolve(str.includes(',') ? str.split(',')[1] : str);
-          };
-          reader.onerror = reject;
-          reader.readAsDataURL(file);
-        });
-
-        const mimeType = file.type || (file.name.endsWith('.pdf') ? 'application/pdf' : 'text/plain');
+        const mimeType = inferMediaMimeType(file.name, file.type);
+        const base64 = await fileToBase64(file);
         const cleanTitle = file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ');
         const linkedExam = uploadTestId ? testMap.get(uploadTestId) : undefined;
 
         let geminiFileUri: string | undefined;
         let geminiFileExpiresAt: number | undefined;
         try {
-          const uploaded = await uploadToGeminiFiles(base64, mimeType, file.name);
+          const uploaded = await uploadFileRawToGemini(file, { mimeType });
           geminiFileUri = uploaded.uri;
           geminiFileExpiresAt = uploaded.expiresAt;
         } catch {
-          // Local IndexedDB copy still works even offline; Gemini URI will refresh on first AI use
+          try {
+            const uploaded = await uploadToGeminiFiles(base64, mimeType, file.name);
+            geminiFileUri = uploaded.uri;
+            geminiFileExpiresAt = uploaded.expiresAt;
+          } catch {
+            // Local IndexedDB copy still works even offline; Gemini URI will refresh on first AI use
+          }
         }
 
         const doc: VaultDocument = {
@@ -155,12 +154,12 @@ const KnowledgeVault: React.FC = () => {
           </div>
           <div>
             <h2 className="text-sm font-bold text-[var(--text-main)]">
-              {isIt ? 'Aggiungi PDF, Slide o Immagini al Vault' : 'Add PDFs, Slides, or Images to Vault'}
+              {isIt ? 'Aggiungi PDF, Slide, Immagini, Video o Audio al Vault' : 'Add PDFs, Slides, Images, Video or Audio to Vault'}
             </h2>
             <p className="text-xs text-[var(--text-muted)] mt-0.5">
               {isIt
-                ? 'Archiviazione IndexedDB (nessun limite 5 MB) + Context Caching Gemini 48h automatico.'
-                : 'IndexedDB storage (no 5 MB cap) + automatic 48h Gemini Files API caching.'}
+                ? 'Archiviazione IndexedDB (fino a 40 MB/file) + Context Caching Gemini 48h automatico.'
+                : 'IndexedDB storage (up to 40 MB/file) + automatic 48h Gemini Files API caching.'}
             </p>
           </div>
         </div>
@@ -176,7 +175,7 @@ const KnowledgeVault: React.FC = () => {
               {realTests.map(ex => <option key={ex.id} value={ex.id}>{ex.title}</option>)}
             </select>
           )}
-          <input ref={fileInputRef} type="file" multiple accept=".pdf,image/*,.txt,.md" onChange={handleFileUpload} className="hidden" />
+          <input ref={fileInputRef} type="file" multiple accept={ORAL_MEDIA_ACCEPT} onChange={handleFileUpload} className="hidden" />
           <button
             disabled={uploading}
             onClick={() => fileInputRef.current?.click()}
@@ -246,14 +245,21 @@ const KnowledgeVault: React.FC = () => {
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {filteredDocs.map(doc => {
             const isCached = Boolean(doc.geminiFileUri && doc.geminiFileExpiresAt && doc.geminiFileExpiresAt > Date.now());
-            const isImage = doc.mimeType.startsWith('image/');
+            const kind = categorizeMedia(doc.mimeType);
+            const iconBoxClass =
+              kind === 'image' ? 'bg-blue-500/15 text-blue-400'
+                : kind === 'video' ? 'bg-purple-500/15 text-purple-400'
+                : kind === 'audio' ? 'bg-emerald-500/15 text-emerald-400'
+                : kind === 'office' ? 'bg-cyan-500/15 text-cyan-400'
+                : kind === 'text' ? 'bg-slate-500/15 text-slate-400'
+                : 'bg-amber-500/15 text-amber-400';
             return (
               <div key={doc.id} className="bg-[var(--bg-card)] border border-[var(--border)] hover:border-violet-500/35 rounded-2xl p-4 flex flex-col justify-between gap-4 transition-all shadow-sm">
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-3 min-w-0">
-                      <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${isImage ? 'bg-blue-500/15 text-blue-400' : 'bg-amber-500/15 text-amber-400'}`}>
-                        {isImage ? <ImageIcon size={20} /> : <FileText size={20} />}
+                      <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${iconBoxClass}`}>
+                        {kind === 'image' ? <ImageIcon size={20} /> : kind === 'video' ? <Film size={20} /> : kind === 'audio' ? <Music size={20} /> : kind === 'office' ? <FileSpreadsheet size={20} /> : kind === 'text' ? <FileCode size={20} /> : <FileText size={20} />}
                       </div>
                       <div className="min-w-0">
                         <h3 className="text-sm font-bold text-[var(--text-main)] truncate" title={doc.title}>{doc.title}</h3>

@@ -1042,13 +1042,21 @@ STRICT EXHAUSTIVENESS & QUALITY RULES:
     }
   });
 
-  // 3. Simulated Exam Quiz generation (adaptive full coverage + Weak-Spot Flywheel)
+  // 3. Simulated Exam Quiz generation (Standard Coverage OR Similar/Clone Exam with Brand-New Exercises + Weak-Spot Flywheel)
   app.post('/api/gemini/quiz', async (req: Request, res: Response) => {
     try {
-      const { files = [], fileUris = [], language = 'en', topicOrNotes = '', weakTopics = [] } = req.body || {};
+      const {
+        files = [],
+        fileUris = [],
+        language = 'en',
+        topicOrNotes = '',
+        weakTopics = [],
+        examMode = 'standard', // 'standard' | 'clone_exam'
+        difficulty = 'same', // 'easier' | 'same' | 'harder'
+      } = req.body || {};
       const lang = language === 'it' ? 'ITALIANO' : 'ENGLISH';
       const topicFocus = topicOrNotes?.trim()
-        ? `\n--- SPECIFIC TOPIC / STUDY NOTES PROVIDED ---\n${topicOrNotes.trim()}\n`
+        ? `\n--- SPECIFIC TOPIC / EXTRA INSTRUCTIONS PROVIDED BY STUDENT ---\n${topicOrNotes.trim()}\n`
         : '';
       const weakFocus =
         Array.isArray(weakTopics) && weakTopics.length > 0
@@ -1058,7 +1066,41 @@ STRICT EXHAUSTIVENESS & QUALITY RULES:
               .join('\n')}\n`
           : '';
 
-      const basePrompt = `You are a university professor designing an authoritative, rigorous academic exam.
+      const difficultyDirective: Record<string, string> = {
+        easier: 'Slightly gentler than the reference (~15% easier): keep the exact same format and topics, but make edge cases slightly cleaner and add brief helpful constraints.',
+        same: 'EXACTLY the same academic rigor, depth, subtlety, and difficulty level as the uploaded reference exam(s)/exercises.',
+        harder: 'Challenging "Appello Tosto" (~15-20% harder than the reference): same format and syllabus, with trickier edge cases, tighter constraints, or deeper multi-step reasoning.',
+      };
+
+      const basePrompt =
+        examMode === 'clone_exam'
+          ? `You are a senior university professor writing a BRAND-NEW OFFICIAL EXAM SESSION ("Nuovo Appello d'Esame Inedito") modeled on the attached reference past exam(s), exercise sheets, and/or source code files.
+Language: ${lang}.
+${topicFocus}${weakFocus}
+
+MISSION — CREATE AN ORIGINAL, PARALLEL EXAM (SAME FORMAT & DIFFICULTY, COMPLETELY NEW EXERCISES):
+1. ANALYZE THE REFERENCE BLUEPRINT FIRST:
+   - Inspect ALL uploaded past exams, exercise sheets, and/or source code files (e.g., C/POSIX/Operating Systems monitors & semaphores, Bash scripts, Python/Java/C++ algorithms, SQL, Math proofs, Physics problems, Theory questions).
+   - Mirror the professor's EXACT exam layout: similar number of exercises/sections, same mix of question types (if the reference exam is mostly/all open-ended coding or analytical problems with NO multiple-choice, DO NOT invent trivial multiple-choice questions — mirror the real exam format! If the reference mixes MCQs + open problems, mirror that mix!), same notation, same programming language/API conventions, and same point distribution summing cleanly to ~30 points (e.g., 12 + 10 + 8 = 30, or matching the uploaded exam's point rubric).
+2. STRICT ANTI-COPY / 100% ORIGINALITY RULE (CRITICAL!):
+   - NEVER copy, paraphrase, or ask reading-comprehension questions ABOUT the specific exercise/code in the uploaded file! (For example, NEVER ask "In the uploaded file's threshlock function, what happens when...").
+   - Instead, INVENT 100% BRAND-NEW, NEVER-SEEN-BEFORE exercises, problem scenarios, synchronization mechanisms, function/API names, code snippets, datasets, formulas, or proofs that test the EXACT SAME core syllabus skills and concepts!
+   - If multiple past exams/files are uploaded, synthesize a cohesive new exam that blends their common patterns and topic coverage naturally.
+3. DIFFICULTY CALIBRATION:
+   - ${difficultyDirective[difficulty] || difficultyDirective.same}
+4. COMPUTER SCIENCE, OPERATING SYSTEMS & CODING EXERCISES (WHEN APPLICABLE):
+   - Write complete, self-contained, unambiguous specifications (clearly stating data types, function signatures, synchronization/concurrency constraints, deadlock/starvation requirements, complexity bounds, or expected I/O behavior) using proper Markdown fenced code blocks (\`\`\`c, \`\`\`python, \`\`\`bash, \`\`\`sql, etc.) and LaTeX math where needed.
+   - Set "isCoding": true on every coding / implementation / debugging / code-tracing exercise.
+   - Whenever an exercise asks the student to implement, complete, or fix code, populate "starterCode" with a clean, helpful code skeleton (signatures, structs, brief TODO comments — NEVER the solution!).
+5. STRUCTURED OUTPUT FIELDS:
+   - "id": sequential integer starting at 1.
+   - "section": crisp exercise header (e.g., "Esercizio 1 — Monitor / Sincronizzazione", "Esercizio 2 — Syscall POSIX & Pipe", "Domanda 3 — Scheduling CPU").
+   - "points": integer point value for this question/exercise (all points should sum coherently to 30 or 31).
+   - "type": "open_ended" (for coding, proofs, derivations, analytical problems) or "multiple_choice" (ONLY when the reference exam actually uses MCQs or for short conceptual warm-ups if appropriate; must have 4 distinct options).
+   - "question": full rich Markdown prompt (complete problem statement, formulas in LaTeX, any given code snippets in fenced blocks).
+   - "isCoding": boolean (true if the student should write/analyze code).
+   - "starterCode": optional string with clean starter skeleton for coding answers (omit for pure theory/MCQ).`
+          : `You are a university professor designing an authoritative, rigorous academic exam.
 Exhaustively analyze all the provided study material, notes, and topics.
 Language: ${lang}.
 ${topicFocus}${weakFocus}
@@ -1068,8 +1110,9 @@ CRITICAL RULES ON QUESTION COUNT & FULL CONCEPTUAL COVERAGE:
    - Generate ALL the questions strictly necessary to test the student across EVERY primary concept, principle, formula, theorem, practical application, nuance, and edge case of this topic.
    - Scale the number of questions dynamically to match the breadth and complexity of the topic.
 2. QUESTION MIX & ACADEMIC RIGOR:
-   - Include a balanced mix of "multiple_choice" (4 distinct options: A, B, C, D with one unambiguously correct answer) and "open_ended" questions (testing analytical explanation, proofs, or problem solving).
-   - Assign sequential integer "id" values starting at 1.`;
+   - Include a balanced mix of "multiple_choice" (4 distinct options: A, B, C, D with one unambiguously correct answer) and "open_ended" questions (testing analytical explanation, proofs, coding, or problem solving).
+   - Assign sequential integer "id" values starting at 1.
+   - Set "isCoding": true (and optionally "starterCode") if an open-ended question requires writing code.`;
 
       const fileParts = buildMediaParts(files, fileUris, getFilePart);
 
@@ -1086,11 +1129,15 @@ CRITICAL RULES ON QUESTION COUNT & FULL CONCEPTUAL COVERAGE:
               properties: {
                 id: { type: Type.INTEGER },
                 type: { type: Type.STRING },
+                section: { type: Type.STRING },
+                points: { type: Type.NUMBER },
                 question: { type: Type.STRING },
                 options: {
                   type: Type.ARRAY,
                   items: { type: Type.STRING },
                 },
+                isCoding: { type: Type.BOOLEAN },
+                starterCode: { type: Type.STRING },
               },
               required: ['id', 'type', 'question'],
             },
@@ -1106,15 +1153,32 @@ CRITICAL RULES ON QUESTION COUNT & FULL CONCEPTUAL COVERAGE:
     }
   });
 
-  // 4. Quiz Evaluation (upgraded to Gemini 4 Hydrogen + topic tagging for Weak-Spot Flywheel)
+  // 4. Quiz Evaluation (upgraded to Gemini 4 Hydrogen + code/exercise partial-credit grading + Weak-Spot Flywheel)
   app.post('/api/gemini/evaluate-quiz', async (req: Request, res: Response) => {
     try {
-      const { files = [], fileUris = [], questions = [], answers = {}, language = 'en' } = req.body || {};
+      const {
+        files = [],
+        fileUris = [],
+        questions = [],
+        answers = {},
+        language = 'en',
+        examMode = 'standard',
+      } = req.body || {};
       const lang = language === 'it' ? 'ITALIANO' : 'ENGLISH';
+
+      const cloneGradingNote =
+        examMode === 'clone_exam'
+          ? `\nIMPORTANT — CLONE / SIMILAR EXAM GRADING:
+- The student was given BRAND-NEW original exercises in "Questions" below (the attached files are only reference past exams/course style). Grade strictly against the requirements of each generated question in "Questions"!
+- For coding, Systems / Operating Systems, algorithms, or math/proof exercises: rigorously verify logic, concurrency safety (race conditions, deadlocks, starvation, lost wakeups, mutex/semaphore/monitor invariants), edge cases, syntax/API correctness, and complexity.
+- Award fair partial credit proportional to each question's "points" field (return "pointsEarned" and "maxPoints" for every question, and compute the total "score" out of 30 — or 31 for exceptional 30 e Lode).
+- In "correctAnswer", provide a COMPLETE, clean, working reference solution (with properly fenced Markdown code blocks like \`\`\`c ... \`\`\` for code exercises, or step-by-step derivation for math/theory)!`
+          : `\n- If questions specify "points", also report "pointsEarned" and "maxPoints" accurately.
+- For coding or analytical questions, verify correctness thoroughly and include a clean reference solution in "correctAnswer".`;
 
       const prompt = `Grade this university exam objectively on a scale of 0 to 30 (use 31 only for truly exceptional 30 e Lode mastery).
 Feedback Language: ${lang}.
-Provide constructive, encouraging, yet rigorous academic feedback for EVERY question ID in the list, including a short "topic" label (2-5 words) naming the concept tested.
+Provide constructive, encouraging, yet rigorous academic feedback for EVERY question ID in the list, including a short "topic" label (2-5 words) naming the concept tested.${cloneGradingNote}
 
 Questions: ${JSON.stringify(questions)}
 Student Answers: ${JSON.stringify(answers)}`;
@@ -1125,7 +1189,7 @@ Student Answers: ${JSON.stringify(answers)}`;
         contents: [{ role: 'user', parts: [...fileParts, { text: prompt }] }],
         preferHighReasoning: true,
         config: {
-          maxOutputTokens: 16384,
+          maxOutputTokens: 24576,
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -1139,6 +1203,8 @@ Student Answers: ${JSON.stringify(answers)}`;
                   properties: {
                     questionId: { type: Type.INTEGER },
                     isCorrect: { type: Type.BOOLEAN },
+                    pointsEarned: { type: Type.NUMBER },
+                    maxPoints: { type: Type.NUMBER },
                     feedback: { type: Type.STRING },
                     correctAnswer: { type: Type.STRING },
                     topic: { type: Type.STRING },
