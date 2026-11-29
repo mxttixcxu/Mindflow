@@ -950,6 +950,14 @@ Respond in English using clean Markdown with these sections:
     }
   };
 
+  const buildServerSupabaseHeaders = (extra?: Record<string, string>): Record<string, string> => {
+    const headers: Record<string, string> = { apikey: serverSupabaseKey, ...(extra || {}) };
+    if (serverSupabaseKey.startsWith('eyJ')) {
+      headers.Authorization = `Bearer ${serverSupabaseKey}`;
+    }
+    return headers;
+  };
+
   const getSyncedRecord = async (email: string): Promise<{ passwordHash: string; bundle: any } | null> => {
     const key = email.trim().toLowerCase();
     if (useServerSupabase) {
@@ -957,10 +965,7 @@ Respond in English using clean Markdown with these sections:
         const resp = await fetch(
           `${serverSupabaseUrl}/rest/v1/mindflow_sync?email=eq.${encodeURIComponent(key)}&select=email,password_hash,payload,updated_at`,
           {
-            headers: {
-              apikey: serverSupabaseKey,
-              Authorization: `Bearer ${serverSupabaseKey}`,
-            },
+            headers: buildServerSupabaseHeaders(),
           }
         );
         if (resp.ok) {
@@ -984,12 +989,10 @@ Respond in English using clean Markdown with these sections:
       try {
         const resp = await fetch(`${serverSupabaseUrl}/rest/v1/mindflow_sync?on_conflict=email`, {
           method: 'POST',
-          headers: {
+          headers: buildServerSupabaseHeaders({
             'Content-Type': 'application/json',
-            apikey: serverSupabaseKey,
-            Authorization: `Bearer ${serverSupabaseKey}`,
             Prefer: 'resolution=merge-duplicates',
-          },
+          }),
           body: JSON.stringify({
             email: key,
             password_hash: passwordHash,

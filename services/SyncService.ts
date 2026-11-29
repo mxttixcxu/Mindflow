@@ -143,16 +143,21 @@ export function saveCloudConfig(config: SupabaseCloudConfig) {
   return clean;
 }
 
-// --- Direct Supabase REST API helpers (when configured in client Settings) ---
+// --- Direct Supabase REST API helpers (supports both new sb_publishable_ keys & legacy JWT anon keys) ---
+function buildSupabaseHeaders(apiKey: string, extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { apikey: apiKey, ...(extra || {}) };
+  if (apiKey.startsWith('eyJ')) {
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+  return headers;
+}
+
 async function supabasePull(cfg: SupabaseCloudConfig, email: string, passwordHash: string): Promise<{ found: boolean; authorized: boolean; bundle?: UserSyncBundle } | null> {
   if (!cfg.enabled || !cfg.url || !cfg.anonKey) return null;
   try {
     const endpoint = `${cfg.url}/rest/v1/mindflow_sync?email=eq.${encodeURIComponent(email.toLowerCase())}&select=email,password_hash,payload,updated_at`;
     const res = await fetch(endpoint, {
-      headers: {
-        apikey: cfg.anonKey,
-        Authorization: `Bearer ${cfg.anonKey}`,
-      },
+      headers: buildSupabaseHeaders(cfg.anonKey),
     });
     if (!res.ok) return null;
     const rows = await res.json();
@@ -173,12 +178,10 @@ async function supabasePush(cfg: SupabaseCloudConfig, bundle: UserSyncBundle): P
     const endpoint = `${cfg.url}/rest/v1/mindflow_sync?on_conflict=email`;
     const res = await fetch(endpoint, {
       method: 'POST',
-      headers: {
+      headers: buildSupabaseHeaders(cfg.anonKey, {
         'Content-Type': 'application/json',
-        apikey: cfg.anonKey,
-        Authorization: `Bearer ${cfg.anonKey}`,
         Prefer: 'resolution=merge-duplicates',
-      },
+      }),
       body: JSON.stringify({
         email: bundle.email.toLowerCase(),
         password_hash: bundle.passwordHash,
@@ -454,10 +457,7 @@ class SyncService {
     if (!cleanUrl || !cleanKey) return { ok: false, error: 'URL o Key mancanti' };
     try {
       const res = await fetch(`${cleanUrl}/rest/v1/mindflow_sync?select=email&limit=1`, {
-        headers: {
-          apikey: cleanKey,
-          Authorization: `Bearer ${cleanKey}`,
-        },
+        headers: buildSupabaseHeaders(cleanKey),
       });
       if (res.ok) return { ok: true };
       const text = await res.text();
