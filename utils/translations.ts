@@ -463,7 +463,16 @@ export const translations = {
         activeDays: "active days",
         bestDay: "Best day",
         less: "Less",
-        more: "More"
+        more: "More",
+        sourcesActive: "Focus · Flashcards · Simulated Exams",
+        sourcesWithTasks: "Focus · Flashcards · Simulated Exams · Tasks (capped at Lv.2)",
+        includeTasks: "Include tasks",
+        flashcardsShort: "flashcards",
+        examShort: "sim. exam",
+        examsShort: "sim. exams",
+        taskShort: "task",
+        tasksShort: "tasks",
+        noActivity: "No study activity"
       },
       weeklyChart: {
         title: "Weekly Study Hours",
@@ -1145,7 +1154,16 @@ export const translations = {
         activeDays: "giorni attivi",
         bestDay: "Record giornaliero",
         less: "Meno",
-        more: "Più"
+        more: "Più",
+        sourcesActive: "Focus · Flashcard · Esami Simulati",
+        sourcesWithTasks: "Focus · Flashcard · Esami Simulati · Attività (max liv. 2)",
+        includeTasks: "Includi attività",
+        flashcardsShort: "flashcard",
+        examShort: "esame sim.",
+        examsShort: "esami sim.",
+        taskShort: "attività",
+        tasksShort: "attività",
+        noActivity: "Nessuna attività di studio"
       },
       weeklyChart: {
         title: "Ore di Studio Settimanali",

@@ -3,6 +3,7 @@ import { useStudy, getLocalDate } from '../context/StudyContext';
 import { useAuth } from '../context/AuthContext';
 import { getAccentPalette } from '../utils/themeConfig';
 import { addDaysToLocalDate, parseLocalDate } from '../utils/dateUtils';
+import { aggregateDailyStudyActivity, DailyStudyActivity } from '../utils/studyActivity';
 import {
   Tooltip, ResponsiveContainer, Radar, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis,
   BarChart, Bar, XAxis, YAxis, CartesianGrid
@@ -23,7 +24,7 @@ interface HypotheticalExam {
 }
 
 const Stats = () => {
-  const { stats, t, getAllBadges, triggerEasterEgg, sessions, tests, setIsSoundMenuOpen, settings, updateSettings } = useStudy();
+  const { stats, t, getAllBadges, triggerEasterEgg, sessions, tests, decks, tasks, setIsSoundMenuOpen, settings, updateSettings } = useStudy();
   const { user } = useAuth();
   const accentPal = getAccentPalette(settings.accentColor);
   const locale = settings.language === 'it' ? 'it-IT' : 'en-US';
@@ -33,6 +34,22 @@ const Stats = () => {
   const [showBadgesModal, setShowBadgesModal] = useState(false);
   const [clickCount, setClickCount] = useState(0);
   const [currentTip, setCurrentTip] = useState('');
+  const [includeTasksInHeatmap, setIncludeTasksInHeatmap] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('mindflow_heatmap_include_tasks') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [selectedHeatmapDate, setSelectedHeatmapDate] = useState<string | null>(null);
+
+  const toggleIncludeTasks = () => {
+    setIncludeTasksInHeatmap(prev => {
+      const next = !prev;
+      try { localStorage.setItem('mindflow_heatmap_include_tasks', String(next)); } catch {}
+      return next;
+    });
+  };
 
   // What-If Graduation Simulator State
   const [simExams, setSimExams] = useState<HypotheticalExam[]>([]);
@@ -80,6 +97,7 @@ const Stats = () => {
   const totalHoursDisplay = stats.totalStudyMinutes > 0 ? (stats.totalStudyMinutes / 60).toFixed(1) + 'h' : '-';
 
   // --- GITHUB-STYLE STUDY HEATMAP (LAST 20 WEEKS = 140 DAYS) ---
+  // Combines Focus Timer sessions, Flashcards SM-2 reviews, Simulated Exams, and (optionally, capped) Completed Tasks
   const heatmapData = useMemo(() => {
     const todayStr = getLocalDate();
     const todayDate = parseLocalDate(todayStr);
@@ -89,30 +107,32 @@ const Stats = () => {
     const currentWeekMonday = addDaysToLocalDate(todayStr, mondayOffset);
     const startDateStr = addDaysToLocalDate(currentWeekMonday, -19 * 7);
 
-    // Aggregate study minutes & sessions per date
-    const minutesByDate = new Map<string, { mins: number; count: number }>();
-    completedSessions.forEach(s => {
-      if (!s.date) return;
-      const prev = minutesByDate.get(s.date) || { mins: 0, count: 0 };
-      minutesByDate.set(s.date, {
-        mins: prev.mins + (Number(s.durationMinutes) || 0),
-        count: prev.count + 1
-      });
+    const activityByDate = aggregateDailyStudyActivity({
+      sessions,
+      decks,
+      tests,
+      tasks,
+      includeTasks: includeTasksInHeatmap
     });
+
+    type HeatmapCell = DailyStudyActivity & { isFuture: boolean };
 
     const weeks: {
       weekIndex: number;
       monthLabel?: string;
-      days: { date: string; mins: number; count: number; isFuture: boolean; level: 0 | 1 | 2 | 3 | 4 }[];
+      days: HeatmapCell[];
     }[] = [];
 
+    const cellsByDate = new Map<string, HeatmapCell>();
     let activeDays = 0;
-    let bestDayMins = 0;
+    let bestDayScore = 0;
+    let bestDayCell: HeatmapCell | null = null;
     let totalPeriodMins = 0;
+    let totalFlashcards = 0;
     let lastMonth = -1;
 
     for (let w = 0; w < 20; w++) {
-      const days = [];
+      const days: HeatmapCell[] = [];
       let monthLabel: string | undefined;
       for (let d = 0; d < 7; d++) {
         const dateStr = addDaysToLocalDate(startDateStr, w * 7 + d);
@@ -122,25 +142,58 @@ const Stats = () => {
           lastMonth = dt.getMonth();
         }
         const isFuture = dateStr > todayStr;
-        const entry = minutesByDate.get(dateStr) || { mins: 0, count: 0 };
-        if (!isFuture && entry.mins > 0) {
-          activeDays++;
-          totalPeriodMins += entry.mins;
-          if (entry.mins > bestDayMins) bestDayMins = entry.mins;
-        }
-        let level: 0 | 1 | 2 | 3 | 4 = 0;
-        if (entry.mins >= 180) level = 4;
-        else if (entry.mins >= 90) level = 3;
-        else if (entry.mins >= 45) level = 2;
-        else if (entry.mins > 0) level = 1;
+        const entry = activityByDate.get(dateStr) || {
+          date: dateStr,
+          focusMins: 0,
+          focusSessions: 0,
+          flashcardsReviewed: 0,
+          simulatedExams: 0,
+          examMins: 0,
+          tasksCompleted: 0,
+          score: 0,
+          realStudyMins: 0,
+          level: 0 as const
+        };
 
-        days.push({ date: dateStr, mins: entry.mins, count: entry.count, isFuture, level });
+        const cell: HeatmapCell = { ...entry, isFuture };
+        if (!isFuture) {
+          if (entry.score > 0) activeDays++;
+          totalPeriodMins += entry.realStudyMins;
+          totalFlashcards += entry.flashcardsReviewed;
+          if (entry.score > bestDayScore) {
+            bestDayScore = entry.score;
+            bestDayCell = cell;
+          }
+        }
+
+        cellsByDate.set(dateStr, cell);
+        days.push(cell);
       }
       weeks.push({ weekIndex: w, monthLabel, days });
     }
 
-    return { weeks, activeDays, bestDayMins, totalPeriodHours: (totalPeriodMins / 60).toFixed(1) };
-  }, [completedSessions, locale]);
+    return {
+      weeks,
+      cellsByDate,
+      activeDays,
+      bestDayCell,
+      totalPeriodHours: (totalPeriodMins / 60).toFixed(1),
+      totalFlashcards
+    };
+  }, [sessions, decks, tests, tasks, includeTasksInHeatmap, locale]);
+
+  const formatHeatmapDayParts = (day: DailyStudyActivity) => {
+    const parts: string[] = [];
+    if (day.focusMins > 0) parts.push(`${day.focusMins} min focus`);
+    if (day.flashcardsReviewed > 0) parts.push(`${day.flashcardsReviewed} ${t('stats.heatmap.flashcardsShort')}`);
+    if (day.simulatedExams > 0) {
+      parts.push(`${day.simulatedExams} ${day.simulatedExams === 1 ? t('stats.heatmap.examShort') : t('stats.heatmap.examsShort')}`);
+    }
+    if (includeTasksInHeatmap && day.tasksCompleted > 0) {
+      parts.push(`${day.tasksCompleted} ${day.tasksCompleted === 1 ? t('stats.heatmap.taskShort') : t('stats.heatmap.tasksShort')}`);
+    }
+    return parts;
+  };
 
   // --- WEEKLY HOURS BAR CHART (LAST 8 WEEKS) ---
   const weeklyHoursData = useMemo(() => {
@@ -607,15 +660,39 @@ const Stats = () => {
       <div className="grid lg:grid-cols-12 gap-5 sm:gap-6 mb-6 sm:mb-8">
         {/* Heatmap (7 cols) */}
         <div className="lg:col-span-7 bg-[var(--bg-card)] p-4 sm:p-6 rounded-2xl border border-[var(--border)] shadow-sm flex flex-col justify-between min-w-0">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-            <h2 className="text-base font-bold text-[var(--text-main)] flex items-center gap-2">
-              <Calendar size={18} className="text-violet-500" />
-              {t('stats.heatmap.title')}
-            </h2>
-            <div className="flex items-center gap-3 text-[11px] font-mono text-[var(--text-muted)]">
-              <span><strong className="text-[var(--text-main)]">{heatmapData.activeDays}</strong> {t('stats.heatmap.activeDays')}</span>
-              <span>•</span>
-              <span><strong className="text-violet-400">{heatmapData.totalPeriodHours}h</strong></span>
+          <div className="mb-4 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-bold text-[var(--text-main)] flex items-center gap-2">
+                <Calendar size={18} className="text-violet-500" />
+                {t('stats.heatmap.title')}
+              </h2>
+              <div className="flex items-center gap-2.5 text-[11px] font-mono text-[var(--text-muted)]">
+                <span><strong className="text-[var(--text-main)]">{heatmapData.activeDays}</strong> {t('stats.heatmap.activeDays')}</span>
+                <span>•</span>
+                <span><strong className="text-violet-400">{heatmapData.totalPeriodHours}h</strong></span>
+                {heatmapData.totalFlashcards > 0 && (
+                  <>
+                    <span>•</span>
+                    <span><strong className="text-emerald-400">{heatmapData.totalFlashcards}</strong> {t('stats.heatmap.flashcardsShort')}</span>
+                  </>
+                )}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[10px] text-[var(--text-muted)]">
+                {includeTasksInHeatmap ? t('stats.heatmap.sourcesWithTasks') : t('stats.heatmap.sourcesActive')}
+              </span>
+              <button
+                type="button"
+                onClick={toggleIncludeTasks}
+                className={`text-[10px] font-semibold px-2.5 py-1 rounded-full border transition-colors ${
+                  includeTasksInHeatmap
+                    ? 'bg-violet-500/12 border-violet-500/35 text-violet-400'
+                    : 'bg-[var(--bg-input)] border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                }`}
+              >
+                {includeTasksInHeatmap ? '✓ ' : ''}{t('stats.heatmap.includeTasks')}
+              </button>
             </div>
           </div>
 
@@ -648,14 +725,26 @@ const Stats = () => {
                         : day.level === 0
                         ? 'var(--bg-input)'
                         : accentPal.heatmap[day.level];
+                      const parts = formatHeatmapDayParts(day);
                       const tooltip = day.isFuture
                         ? day.date
-                        : `${day.date}: ${day.mins} min (${day.count} ${t('stats.sessions').toLowerCase()})`;
+                        : `${day.date}: ${parts.length > 0 ? parts.join(' · ') : t('stats.heatmap.noActivity')}`;
+                      const isSelected = selectedHeatmapDate === day.date;
                       return (
-                        <div
+                        <button
                           key={day.date}
+                          type="button"
+                          disabled={day.isFuture}
+                          onClick={() => setSelectedHeatmapDate(prev => (prev === day.date ? null : day.date))}
                           title={tooltip}
-                          className={`w-3.5 h-3.5 rounded-[3px] transition-transform hover:scale-125 ${day.isFuture ? 'opacity-10 border border-dashed border-[var(--border)]' : 'border border-black/10'}`}
+                          aria-label={tooltip}
+                          className={`w-3.5 h-3.5 rounded-[3px] transition-transform hover:scale-125 ${
+                            day.isFuture
+                              ? 'opacity-10 border border-dashed border-[var(--border)] cursor-default'
+                              : isSelected
+                              ? 'ring-2 ring-[var(--text-main)] scale-110 cursor-pointer'
+                              : 'border border-black/10 cursor-pointer'
+                          }`}
                           style={{ backgroundColor: bg }}
                         />
                       );
@@ -666,9 +755,42 @@ const Stats = () => {
             </div>
           </div>
 
+          {selectedHeatmapDate && (() => {
+            const sel = heatmapData.cellsByDate.get(selectedHeatmapDate);
+            if (!sel || sel.isFuture) return null;
+            const parts = formatHeatmapDayParts(sel);
+            const prettyDate = parseLocalDate(sel.date).toLocaleDateString(locale, {
+              weekday: 'short',
+              day: 'numeric',
+              month: 'short'
+            });
+            return (
+              <div className="mt-2 px-3 py-1.5 rounded-xl bg-[var(--bg-input)] border border-[var(--border)] flex items-center justify-between gap-2 text-[11px]">
+                <div className="min-w-0 truncate">
+                  <span className="font-bold text-[var(--text-main)] capitalize mr-1.5">{prettyDate}:</span>
+                  <span className="text-[var(--text-muted)]">
+                    {parts.length > 0 ? parts.join(' · ') : t('stats.heatmap.noActivity')}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedHeatmapDate(null)}
+                  className="text-[var(--text-muted)] hover:text-[var(--text-main)] shrink-0"
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            );
+          })()}
+
           <div className="flex flex-wrap items-center justify-between gap-2 pt-3 mt-2 border-t border-[var(--border)] text-[10px] text-[var(--text-muted)]">
             <span>
-              {t('stats.heatmap.bestDay')}: <strong className="text-[var(--text-main)] font-mono">{heatmapData.bestDayMins} min</strong>
+              {t('stats.heatmap.bestDay')}:{' '}
+              <strong className="text-[var(--text-main)] font-mono">
+                {heatmapData.bestDayCell
+                  ? (formatHeatmapDayParts(heatmapData.bestDayCell).join(' · ') || '0 min')
+                  : '0 min'}
+              </strong>
             </span>
             <div className="flex items-center gap-1.5">
               <span>{t('stats.heatmap.less')}</span>

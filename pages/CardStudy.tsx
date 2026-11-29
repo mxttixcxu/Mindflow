@@ -102,6 +102,7 @@ const CardStudy = () => {
   const csvImportRef = useRef<HTMLInputElement>(null);
   const deckCsvImportRef = useRef<HTMLInputElement>(null);
   const expandFileInputRef = useRef<HTMLInputElement>(null);
+  const quizStartTimeRef = useRef<number | null>(null);
 
   const activeDeck = useMemo(
     () => (activeDeckId ? decks.find(d => d.id === activeDeckId) || null : null),
@@ -621,6 +622,7 @@ const CardStudy = () => {
       }
       setQuestions(newQuestions);
       setUserAnswers({});
+      quizStartTimeRef.current = Date.now();
       setMode('quiz_taking');
     } catch (err: any) {
       setError(err.message || 'Failed to generate.');
@@ -640,6 +642,11 @@ const CardStudy = () => {
       setMode('quiz_results');
 
       const subjectName = topicFocus.trim() || (uploadedFiles[0]?.name ? uploadedFiles[0].name.replace(/\.[^/.]+$/, '') : 'AI Practice');
+      const elapsedMins = quizStartTimeRef.current
+        ? Math.max(5, Math.min(180, Math.round((Date.now() - quizStartTimeRef.current) / 60000)))
+        : Math.max(5, Math.round(questions.length * 1.5));
+      quizStartTimeRef.current = null;
+
       addTest({
         id: generateId(),
         title: `AI Sim: ${subjectName.substring(0, 18)}${subjectName.length > 18 ? '...' : ''}`,
@@ -649,7 +656,8 @@ const CardStudy = () => {
         maxScore: 30,
         cfu: 2,
         readiness: 10,
-        type: 'simulation'
+        type: 'simulation',
+        durationMinutes: elapsedMins
       });
 
       let xp = 20;

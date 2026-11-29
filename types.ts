@@ -4,6 +4,7 @@ export interface Task {
   title: string;
   completed: boolean;
   date?: string; // YYYY-MM-DD
+  completedDate?: string; // YYYY-MM-DD when marked completed
   projectId?: string;
   priority?: 'low' | 'medium' | 'high';
   order?: number; // For drag and drop positioning
@@ -20,6 +21,7 @@ export interface Test {
   cfu?: number; // University Credits (or weight), default 6
   readiness?: number; // 1-10 self-assessment of preparedness
   type?: 'real' | 'simulation'; // New field to distinguish exam types
+  durationMinutes?: number; // Actual elapsed duration for simulated exams
 }
 
 export interface Project {
@@ -143,6 +145,7 @@ export interface Flashcard {
   repetitions: number;
   nextReviewDate: string; // YYYY-MM-DD
   lastReviewedAt?: number;
+  reviewDates?: string[]; // YYYY-MM-DD history of reviews for consistency heatmap
 }
 
 export interface FlashcardDeck {

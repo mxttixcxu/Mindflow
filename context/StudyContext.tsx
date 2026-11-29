@@ -6,6 +6,7 @@ import { translations } from '../utils/translations';
 import { normalizeDate, addDaysToLocalDate } from '../utils/dateUtils';
 import { SOUND_FILES, getAdjustedVolume, playTimerChime } from '../utils/soundConfig';
 import { calculateSM2, SM2Rating } from '../utils/sm2';
+import { aggregateDailyStudyActivity } from '../utils/studyActivity';
 import { 
   Task, Test, Project, Session, StudyDNA, Stats, AppSettings, PageDrafts, 
   TimerState, ChatSession, ChatMessage, SoundType, Badge, FlashcardDeck, Flashcard, AccentColor
@@ -921,11 +922,22 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       const totalMinutes = completedSessions.reduce((acc, s) => acc + (Number(s.durationMinutes) || 0), 0);
       const lastTs = completedSessions.length > 0 ? Math.max(...completedSessions.map(s => s.timestamp || 0)) : 0;
 
-      // Streak Calculation
-      const uniqueDates = Array.from(new Set(completedSessions.map(s => s.date))).sort();
-      let streak = 0;
+      // Streak Calculation (includes Focus Sessions, Flashcards SM-2, Simulated Exams & Completed Tasks)
+      const activityMap = aggregateDailyStudyActivity({
+          sessions,
+          decks,
+          tests,
+          tasks,
+          includeTasks: true
+      });
       const today = getLocalDate();
       const yesterday = addDaysToLocalDate(today, -1);
+
+      const uniqueDates = Array.from(activityMap.values())
+          .filter(d => d.score > 0 && d.date <= today)
+          .map(d => d.date)
+          .sort();
+      let streak = 0;
 
       const lastDate = uniqueDates[uniqueDates.length - 1];
       
@@ -979,10 +991,15 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       let computedEnergy = 100 - (currentLoad * 0.3) + (streak * 2);
       computedEnergy = Math.max(5, Math.min(100, computedEnergy));
 
-      // MEMORY DECAY
-      const hoursSinceLastActivity = lastTs > 0 ? Math.max(0, (now - lastTs) / (1000 * 60 * 60)) : 0;
+      // MEMORY DECAY (also refreshed by Flashcard reviews)
+      let latestFlashcardTs = 0;
+      decks.forEach(d => d.cards.forEach(c => {
+          if (c.lastReviewedAt && c.lastReviewedAt > latestFlashcardTs) latestFlashcardTs = c.lastReviewedAt;
+      }));
+      const effectiveLastTs = Math.max(lastTs, latestFlashcardTs);
+      const hoursSinceLastActivity = effectiveLastTs > 0 ? Math.max(0, (now - effectiveLastTs) / (1000 * 60 * 60)) : 0;
       let memoryHealth = 100;
-      if (completedSessions.length > 0) {
+      if (completedSessions.length > 0 || latestFlashcardTs > 0) {
           memoryHealth = Math.max(0, 100 - (hoursSinceLastActivity * 2)); 
           if (streak > 5) memoryHealth += 20;
           memoryHealth = Math.min(100, memoryHealth);
@@ -1123,7 +1140,7 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           updateUserStats(badgesToAward.length * 10, badgesToAward);
       }
 
-  }, [tasks, sessions, tests, user, projects, updateUserStats, now]);
+  }, [tasks, sessions, tests, decks, user, projects, updateUserStats, now]);
 
   // --- ACTIONS ---
   const t = useCallback((key: string) => {
@@ -1207,7 +1224,16 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       if(!user) return;
       const current = dbService.getTasks(user.id);
       const task = current.find(t => t.id === id);
-      if(task) batchUpdateTasks([{ id, changes: { completed: !task.completed } }]);
+      if(task) {
+          const nextCompleted = !task.completed;
+          batchUpdateTasks([{
+              id,
+              changes: {
+                  completed: nextCompleted,
+                  completedDate: nextCompleted ? getLocalDate() : undefined
+              }
+          }]);
+      }
   }, [user, batchUpdateTasks]);
   const deleteTask = useCallback((id: string) => {
       if(!user) return;
@@ -1368,6 +1394,7 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   const reviewCardInDeck = useCallback((deckId: string, cardId: string, rating: SM2Rating): Flashcard | null => {
     if (!user) return null;
+    const today = getLocalDate();
     const current = dbService.getFlashcardDecks(user.id);
     let updatedCard: Flashcard | null = null;
     const next = current.map(d => {
@@ -1377,7 +1404,18 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         updatedAt: Date.now(),
         cards: d.cards.map(c => {
           if (c.id !== cardId) return c;
-          updatedCard = calculateSM2(c, rating, getLocalDate());
+          const baseDates: string[] = Array.isArray(c.reviewDates) ? [...c.reviewDates] : [];
+          if (baseDates.length === 0 && typeof c.lastReviewedAt === 'number' && c.lastReviewedAt > 0) {
+            const prev = new Date(c.lastReviewedAt);
+            const prevStr = `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}-${String(prev.getDate()).padStart(2, '0')}`;
+            if (prevStr !== today) baseDates.push(prevStr);
+          }
+          baseDates.push(today);
+          const trimmedDates = baseDates.length > 500 ? baseDates.slice(-500) : baseDates;
+          updatedCard = {
+            ...calculateSM2(c, rating, today),
+            reviewDates: trimmedDates,
+          };
           return updatedCard;
         })
       };
