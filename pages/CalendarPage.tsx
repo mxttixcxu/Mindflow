@@ -9,7 +9,7 @@ const CalendarPage = () => {
     const [isDayOpen, setIsDayOpen] = useState(false);
     
     return (
-        <div className="p-8 max-w-[1600px] mx-auto min-h-screen animate-fade-in">
+        <div className="px-4 pt-3 pb-6 sm:p-6 md:p-8 max-w-[1600px] mx-auto min-h-[calc(100dvh-5rem)] md:min-h-screen animate-fade-in">
             <div className={`transition-all duration-300 ${isDayOpen ? 'blur-sm opacity-50 pointer-events-none' : ''}`}>
                 <PageHeader 
                     title={t('nav.calendar')} 
@@ -17,7 +17,7 @@ const CalendarPage = () => {
                 />
             </div>
             
-            <div className="mt-6">
+            <div className="mt-4 sm:mt-6">
                 <CalendarWidget onDaySelect={setIsDayOpen} />
             </div>
         </div>

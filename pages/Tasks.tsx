@@ -273,9 +273,9 @@ const Tasks = () => {
           </div>
         ) : (
           <>
-            <div className="flex items-center gap-3 w-full overflow-hidden">
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 sm:gap-3 flex-1 min-w-0">
               {!isUpcoming && isDragEnabled && (
-                <div className="text-[var(--text-muted)] opacity-0 group-hover:opacity-50 cursor-move -ml-1">
+                <div className="hidden sm:block text-[var(--text-muted)] opacity-0 group-hover:opacity-50 cursor-move -ml-1">
                   <GripVertical size={14} />
                 </div>
               )}
@@ -284,45 +284,45 @@ const Tasks = () => {
                 {task.completed ? <CheckCircle className="text-emerald-600 fill-emerald-600/10" size={20} /> : <Circle size={20} />}
               </button>
 
-              <span className={`flex-1 block font-medium text-sm truncate transition-all ${task.completed ? 'line-through text-[var(--text-muted)]' : 'text-[var(--text-main)]'}`}>
+              <span className={`flex-1 min-w-[140px] block font-medium text-sm break-words sm:truncate transition-all ${task.completed ? 'line-through text-[var(--text-muted)]' : 'text-[var(--text-main)]'}`}>
                 {task.title}
               </span>
 
-              {!task.completed && !isUpcoming && (
-                <button
-                  onClick={(e) => { e.stopPropagation(); postponeTask(task); }}
-                  className="flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded border bg-emerald-500/5 text-emerald-500 border-emerald-500/20 hover:bg-amber-500/10 hover:text-amber-500 hover:border-amber-500/20 transition-all group/date shrink-0"
-                  title={t('tasks.tomorrow')}
-                >
-                  <CalendarDays size={10} className="group-hover/date:hidden"/>
-                  <ArrowRight size={10} className="hidden group-hover/date:block"/>
-                  <span className="group-hover/date:hidden">{t('tasks.today')}</span>
-                  <span className="hidden group-hover/date:inline">{t('tasks.later')}</span>
-                </button>
-              )}
-
-              {!task.completed && isUpcoming && (
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <input
-                    type="date"
-                    value={normalizeDate(task.date)}
-                    onChange={(e) => {
-                      if (e.target.value) updateTaskDate(task.id, e.target.value);
-                    }}
-                    onClick={(e) => e.stopPropagation()}
-                    className="text-[10px] font-mono bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-0.5 text-[var(--text-muted)] focus:border-violet-500 outline-none"
-                  />
+              <div className="flex flex-wrap items-center gap-1.5 pl-7 sm:pl-0 shrink-0">
+                {!task.completed && !isUpcoming && (
                   <button
-                    onClick={(e) => { e.stopPropagation(); updateTaskDate(task.id, today); }}
-                    className="text-[10px] font-mono px-1.5 py-0.5 rounded border bg-violet-500/10 text-violet-400 border-violet-500/20 hover:bg-violet-500 hover:text-white transition-all"
-                    title={t('tasks.moveToToday')}
+                    onClick={(e) => { e.stopPropagation(); postponeTask(task); }}
+                    className="flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded border bg-emerald-500/5 text-emerald-500 border-emerald-500/20 hover:bg-amber-500/10 hover:text-amber-500 hover:border-amber-500/20 transition-all group/date shrink-0"
+                    title={t('tasks.tomorrow')}
                   >
-                    {t('tasks.moveToToday')}
+                    <CalendarDays size={10} className="group-hover/date:hidden"/>
+                    <ArrowRight size={10} className="hidden group-hover/date:block"/>
+                    <span className="group-hover/date:hidden">{t('tasks.today')}</span>
+                    <span className="hidden group-hover/date:inline">{t('tasks.later')}</span>
                   </button>
-                </div>
-              )}
+                )}
 
-              <div className="flex items-center gap-2 shrink-0">
+                {!task.completed && isUpcoming && (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <input
+                      type="date"
+                      value={normalizeDate(task.date)}
+                      onChange={(e) => {
+                        if (e.target.value) updateTaskDate(task.id, e.target.value);
+                      }}
+                      onClick={(e) => e.stopPropagation()}
+                      className="text-[10px] font-mono bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-0.5 text-[var(--text-muted)] focus:border-violet-500 outline-none max-w-[125px]"
+                    />
+                    <button
+                      onClick={(e) => { e.stopPropagation(); updateTaskDate(task.id, today); }}
+                      className="text-[10px] font-mono px-1.5 py-0.5 rounded border bg-violet-500/10 text-violet-400 border-violet-500/20 hover:bg-violet-500 hover:text-white transition-all whitespace-nowrap"
+                      title={t('tasks.moveToToday')}
+                    >
+                      {t('tasks.moveToToday')}
+                    </button>
+                  </div>
+                )}
+
                 {!task.completed && (
                   <button
                     onClick={(e) => { e.stopPropagation(); cycleTaskPriority(task); }}
@@ -336,7 +336,7 @@ const Tasks = () => {
               </div>
             </div>
 
-            <div className="flex items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity ml-2 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity ml-2 shrink-0 self-start sm:self-center">
               {!task.completed && (
                 <button
                   onClick={() => startTaskSession(task)}
@@ -367,7 +367,7 @@ const Tasks = () => {
   };
 
   return (
-    <div className="p-8 max-w-6xl mx-auto min-h-screen animate-fade-in">
+    <div className="px-4 pt-3 pb-6 sm:p-6 md:p-8 max-w-6xl mx-auto min-h-[calc(100dvh-5rem)] md:min-h-screen animate-fade-in">
       <PageHeader
         title={t('tasks.title')}
         icon={CheckCircle}
@@ -406,20 +406,20 @@ const Tasks = () => {
         </div>
       )}
 
-      <div className="mb-8 bg-[var(--bg-card)] p-6 rounded-2xl border border-[var(--border)] shadow-sm flex items-center gap-6 relative overflow-hidden">
-        <div className="absolute right-0 top-0 w-64 h-full bg-gradient-to-l from-violet-500/5 to-transparent pointer-events-none"></div>
+      <div className="mb-6 sm:mb-8 bg-[var(--bg-card)] p-4 sm:p-6 rounded-2xl border border-[var(--border)] shadow-sm flex items-center gap-4 sm:gap-6 relative overflow-hidden">
+        <div className="absolute right-0 top-0 w-48 sm:w-64 h-full bg-gradient-to-l from-violet-500/5 to-transparent pointer-events-none"></div>
 
-        <div className="relative w-20 h-20 flex-shrink-0">
+        <div className="relative w-16 h-16 sm:w-20 sm:h-20 flex-shrink-0">
           <svg className="w-full h-full -rotate-90" viewBox="0 0 36 36">
             <path className="text-[var(--bg-input)]" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="currentColor" strokeWidth="3" />
             <path className="text-violet-500 transition-all duration-1000 ease-out" strokeDasharray={`${progress}, 100`} d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="currentColor" strokeWidth="3" />
           </svg>
-          <div className="absolute inset-0 flex items-center justify-center font-bold text-[var(--text-main)] text-sm">{progress}%</div>
+          <div className="absolute inset-0 flex items-center justify-center font-bold text-[var(--text-main)] text-xs sm:text-sm">{progress}%</div>
         </div>
-        <div>
-          <h2 className="text-lg font-bold text-[var(--text-main)]">{t('tasks.progress')}</h2>
-          <p className="text-[var(--text-muted)] text-sm">{completedItems} / {totalItems} {t('tasks.done')}</p>
-          <div className="flex gap-2 mt-2">
+        <div className="min-w-0 flex-1">
+          <h2 className="text-base sm:text-lg font-bold text-[var(--text-main)]">{t('tasks.progress')}</h2>
+          <p className="text-[var(--text-muted)] text-xs sm:text-sm">{completedItems} / {totalItems} {t('tasks.done')}</p>
+          <div className="flex flex-wrap gap-1.5 sm:gap-2 mt-2">
             {['low', 'medium', 'high'].map(p => {
               const count = todaysTasks.filter(t => t.priority === p && !t.completed).length;
               if (count === 0) return null;
@@ -494,15 +494,15 @@ const Tasks = () => {
               ))}
             </div>
 
-            <div className="flex items-center gap-2">
-              <div className="relative">
-                <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+            <div className="flex items-center gap-2 w-full sm:w-auto">
+              <div className="relative flex-1 sm:flex-initial">
+                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={e => setSearchQuery(e.target.value)}
                   placeholder={t('tasks.searchPlaceholder')}
-                  className="bg-[var(--bg-card)] border border-[var(--border)] rounded-lg pl-8 pr-3 py-1.5 text-xs text-[var(--text-main)] placeholder-[var(--text-muted)] focus:border-violet-500 outline-none w-36 sm:w-44"
+                  className="bg-[var(--bg-card)] border border-[var(--border)] rounded-xl sm:rounded-lg pl-9 pr-3 py-2 sm:py-1.5 text-sm sm:text-xs text-[var(--text-main)] placeholder-[var(--text-muted)] focus:border-violet-500 outline-none w-full sm:w-44"
                 />
               </div>
               {completedTasksTotal > 0 && (
@@ -530,63 +530,70 @@ const Tasks = () => {
             </div>
           </div>
 
-          <form onSubmit={handleQuickAdd} className="mb-6 relative group bg-[var(--bg-card)] border border-[var(--border)] rounded-xl shadow-sm focus-within:border-violet-500 transition-all flex flex-wrap sm:flex-nowrap items-center p-1.5 gap-2">
-            <div className="flex items-center flex-1 min-w-[180px] gap-2">
-              <Plus className="text-[var(--text-muted)] ml-3 shrink-0" size={18} />
+          <form onSubmit={handleQuickAdd} className="mb-6 relative group bg-[var(--bg-card)] border border-[var(--border)] rounded-2xl sm:rounded-xl shadow-sm focus-within:border-violet-500 transition-all flex flex-col sm:flex-row sm:items-center p-2.5 sm:p-1.5 gap-2.5 sm:gap-2">
+            <div className="flex items-center flex-1 min-w-0 gap-2">
+              <Plus className="text-[var(--text-muted)] ml-1 sm:ml-3 shrink-0" size={18} />
               <input
                 type="text"
                 value={newTaskTitle}
                 onChange={(e) => setNewTaskTitle(e.target.value)}
                 placeholder={t('tasks.quickAdd')}
-                className="flex-1 bg-transparent border-none py-2 text-sm text-[var(--text-main)] focus:outline-none placeholder-[var(--text-muted)]"
+                className="flex-1 min-w-0 bg-transparent border-none py-1.5 sm:py-2 text-sm text-[var(--text-main)] focus:outline-none placeholder-[var(--text-muted)]"
               />
+              <button type="submit" className="sm:hidden p-2.5 bg-violet-600 hover:bg-violet-700 text-white rounded-xl transition-colors shrink-0">
+                <ArrowRight size={16} />
+              </button>
             </div>
 
-            <div className="flex items-center gap-1.5 px-1">
-              <button
-                type="button"
-                onClick={() => setNewTaskDate(today)}
-                className={`text-[10px] font-mono px-2 py-1 rounded border transition-colors ${newTaskDate === today ? 'bg-violet-500/15 text-violet-400 border-violet-500/40 font-bold' : 'bg-[var(--bg-input)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text-main)]'}`}
-              >
-                {t('tasks.today')}
-              </button>
-              <button
-                type="button"
-                onClick={() => setNewTaskDate(tomorrow)}
-                className={`text-[10px] font-mono px-2 py-1 rounded border transition-colors ${newTaskDate === tomorrow ? 'bg-violet-500/15 text-violet-400 border-violet-500/40 font-bold' : 'bg-[var(--bg-input)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text-main)]'}`}
-              >
-                {t('tasks.tomorrow')}
-              </button>
-              <input
-                type="date"
-                value={newTaskDate}
-                onChange={(e) => e.target.value && setNewTaskDate(e.target.value)}
-                className="text-[11px] font-mono bg-[var(--bg-input)] border border-[var(--border)] rounded-lg px-2 py-1 text-[var(--text-main)] focus:border-violet-500 outline-none"
-                aria-label="Task date"
-              />
-            </div>
-
-            <div className="flex bg-[var(--bg-input)] rounded-lg p-1 gap-1">
-              {[
-                { id: 'low', color: 'bg-blue-500' },
-                { id: 'medium', color: 'bg-violet-500' },
-                { id: 'high', color: 'bg-rose-500' }
-              ].map(p => (
+            <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 pt-2 sm:pt-0 border-t sm:border-t-0 border-[var(--border)]">
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <button
-                  key={p.id}
                   type="button"
-                  onClick={() => setNewPriority(p.id as any)}
-                  className={`w-6 h-6 rounded flex items-center justify-center transition-all ${newPriority === p.id ? 'bg-[var(--bg-hover)] ring-1 ring-inset ring-[var(--text-muted)]' : 'hover:bg-[var(--bg-hover)]'}`}
-                  title={t(`tasks.priority.${p.id}`)}
+                  onClick={() => setNewTaskDate(today)}
+                  className={`text-[11px] sm:text-[10px] font-mono px-2.5 sm:px-2 py-1.5 sm:py-1 rounded-lg sm:rounded border transition-colors ${newTaskDate === today ? 'bg-violet-500/15 text-violet-400 border-violet-500/40 font-bold' : 'bg-[var(--bg-input)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text-main)]'}`}
                 >
-                  <div className={`w-2 h-2 rounded-full ${p.color} ${newPriority === p.id ? 'scale-125' : 'opacity-50'}`}></div>
+                  {t('tasks.today')}
                 </button>
-              ))}
-            </div>
+                <button
+                  type="button"
+                  onClick={() => setNewTaskDate(tomorrow)}
+                  className={`text-[11px] sm:text-[10px] font-mono px-2.5 sm:px-2 py-1.5 sm:py-1 rounded-lg sm:rounded border transition-colors ${newTaskDate === tomorrow ? 'bg-violet-500/15 text-violet-400 border-violet-500/40 font-bold' : 'bg-[var(--bg-input)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text-main)]'}`}
+                >
+                  {t('tasks.tomorrow')}
+                </button>
+                <input
+                  type="date"
+                  value={newTaskDate}
+                  onChange={(e) => e.target.value && setNewTaskDate(e.target.value)}
+                  className="text-xs sm:text-[11px] font-mono bg-[var(--bg-input)] border border-[var(--border)] rounded-lg px-2 py-1 text-[var(--text-main)] focus:border-violet-500 outline-none max-w-[135px]"
+                  aria-label="Task date"
+                />
+              </div>
 
-            <button type="submit" className="p-2 bg-violet-600 hover:bg-violet-700 text-white rounded-lg transition-colors">
-              <ArrowRight size={16} />
-            </button>
+              <div className="flex items-center gap-1.5">
+                <div className="flex bg-[var(--bg-input)] rounded-lg p-1 gap-1">
+                  {[
+                    { id: 'low', color: 'bg-blue-500' },
+                    { id: 'medium', color: 'bg-violet-500' },
+                    { id: 'high', color: 'bg-rose-500' }
+                  ].map(p => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setNewPriority(p.id as any)}
+                      className={`w-7 h-7 sm:w-6 sm:h-6 rounded flex items-center justify-center transition-all ${newPriority === p.id ? 'bg-[var(--bg-hover)] ring-1 ring-inset ring-[var(--text-muted)]' : 'hover:bg-[var(--bg-hover)]'}`}
+                      title={t(`tasks.priority.${p.id}`)}
+                    >
+                      <div className={`w-2.5 h-2.5 sm:w-2 sm:h-2 rounded-full ${p.color} ${newPriority === p.id ? 'scale-125' : 'opacity-50'}`}></div>
+                    </button>
+                  ))}
+                </div>
+
+                <button type="submit" className="hidden sm:flex p-2 bg-violet-600 hover:bg-violet-700 text-white rounded-lg transition-colors">
+                  <ArrowRight size={16} />
+                </button>
+              </div>
+            </div>
           </form>
 
           {/* Today's Tasks */}

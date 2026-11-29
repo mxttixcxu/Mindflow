@@ -1,6 +1,7 @@
 import express from 'express';
 import type { Request, Response } from 'express';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
@@ -1006,13 +1007,32 @@ Respond in English using clean Markdown with these sections:
     writeLocalSyncStore(store);
   };
 
+  const getLanUrls = (): string[] => {
+    const urls: string[] = [];
+    const nets = os.networkInterfaces();
+    for (const ifaceList of Object.values(nets)) {
+      for (const net of ifaceList || []) {
+        if (net.family === 'IPv4' && !net.internal) {
+          urls.push(`http://${net.address}:${PORT}`);
+        }
+      }
+    }
+    return Array.from(new Set(urls));
+  };
+
   app.get('/api/sync/status', (_req: Request, res: Response) => {
-    res.json({ ok: true, backend: useServerSupabase ? 'supabase' : 'local-server' });
+    const store = readLocalSyncStore();
+    res.json({
+      ok: true,
+      backend: useServerSupabase ? 'supabase' : 'local-server',
+      lanUrls: getLanUrls(),
+      syncedAccounts: Object.keys(store).length,
+    });
   });
 
   app.post('/api/sync/auth', async (req: Request, res: Response) => {
     try {
-      const { email, passwordHash, rawPassword } = req.body || {};
+      const { email, passwordHash, rawPassword, sinceUpdatedAt } = req.body || {};
       if (!email || !passwordHash) {
         return res.status(400).json({ error: 'Email and passwordHash required.' });
       }
@@ -1026,7 +1046,11 @@ Respond in English using clean Markdown with these sections:
       if (!matches) {
         return res.status(401).json({ found: true, authorized: false, error: 'Incorrect password.' });
       }
-      return res.json({ found: true, authorized: true, bundle: existing.bundle });
+      const remoteUpdatedAt = Number(existing.bundle?.updatedAt || 0);
+      if (typeof sinceUpdatedAt === 'number' && sinceUpdatedAt > 0 && remoteUpdatedAt <= sinceUpdatedAt) {
+        return res.json({ found: true, authorized: true, unchanged: true, updatedAt: remoteUpdatedAt });
+      }
+      return res.json({ found: true, authorized: true, unchanged: false, updatedAt: remoteUpdatedAt, bundle: existing.bundle });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Sync auth failed.' });
     }
@@ -1040,7 +1064,11 @@ Respond in English using clean Markdown with these sections:
       }
       const existing = await getSyncedRecord(email);
       if (existing && existing.passwordHash && existing.passwordHash !== passwordHash) {
-        return res.status(401).json({ error: 'Unauthorized sync update.' });
+        const rawPass = bundle?.user?.password;
+        const legacyMatch = rawPass && existing.bundle?.user?.password === rawPass;
+        if (!legacyMatch) {
+          return res.status(401).json({ error: 'Unauthorized sync update.' });
+        }
       }
       await setSyncedRecord(email, passwordHash, bundle);
       res.json({ ok: true, backend: useServerSupabase ? 'supabase' : 'local-server', updatedAt: bundle.updatedAt || Date.now() });
@@ -1050,7 +1078,12 @@ Respond in English using clean Markdown with these sections:
   });
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ ok: true, mode: isProd ? 'production' : 'development', syncBackend: useServerSupabase ? 'supabase' : 'local-server' });
+    res.json({
+      ok: true,
+      mode: isProd ? 'production' : 'development',
+      syncBackend: useServerSupabase ? 'supabase' : 'local-server',
+      lanUrls: getLanUrls(),
+    });
   });
 
   app.all('/api/{*splat}', (req: Request, res: Response) => {
@@ -1079,6 +1112,10 @@ Respond in English using clean Markdown with these sections:
 
   app.listen(PORT, HOST, () => {
     console.log(`MindFlow server running on http://${HOST}:${PORT} (${isProd ? 'production' : 'development'})`);
+    const lanUrls = getLanUrls();
+    if (lanUrls.length > 0) {
+      console.log(`MindFlow LAN (iPhone/Mobile): ${lanUrls.join('  |  ')}`);
+    }
   });
 }
 

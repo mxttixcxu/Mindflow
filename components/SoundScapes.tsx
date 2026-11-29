@@ -64,19 +64,26 @@ export default function SoundScapes() {
   const formatTime = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toString().padStart(2, '0')}`;
 
   return (
-    <div
-      className={`fixed z-[75] w-80 max-w-[calc(100vw-2rem)] transition-all duration-300 ${
-        isStandaloneSession
-          ? 'bottom-6 left-4 md:left-6'
-          : isFocusSessionActive
-          ? 'top-20 right-4 md:right-6'
-          : 'bottom-20 md:bottom-6 left-4 md:left-68'
-      } ${
-        isSoundMenuOpen
-          ? 'opacity-100 translate-y-0 scale-100'
-          : 'opacity-0 translate-y-4 scale-95 pointer-events-none'
-      }`}
-    >
+    <>
+      {isSoundMenuOpen && (
+        <div
+          onClick={() => setIsSoundMenuOpen(false)}
+          className="md:hidden fixed inset-0 z-[104] bg-black/45 backdrop-blur-[2px] animate-fade-in"
+        />
+      )}
+      <div
+        className={`fixed z-[105] inset-x-4 md:inset-x-auto md:w-80 transition-all duration-300 ${
+          isStandaloneSession
+            ? 'bottom-[calc(1.5rem+env(safe-area-inset-bottom))] md:bottom-6 md:left-6'
+            : isFocusSessionActive
+            ? 'bottom-[calc(5rem+env(safe-area-inset-bottom))] md:bottom-auto md:top-20 md:right-6'
+            : 'bottom-[calc(5rem+env(safe-area-inset-bottom))] md:bottom-6 md:left-68'
+        } ${
+          isSoundMenuOpen
+            ? 'opacity-100 translate-y-0 scale-100'
+            : 'opacity-0 translate-y-4 scale-95 pointer-events-none'
+        }`}
+      >
       <div className="bg-[var(--bg-card)]/95 backdrop-blur-xl border border-[var(--border)] rounded-2xl shadow-2xl overflow-hidden flex flex-col">
         
         {/* Header */}
@@ -315,5 +322,6 @@ export default function SoundScapes() {
         </div>
       </div>
     </div>
+    </>
   );
 }

@@ -64,9 +64,9 @@ const WelcomeToast = () => {
   const isLight = settings.theme === 'light';
 
   return (
-    <div className="fixed top-6 inset-x-0 z-[100] flex justify-center pointer-events-none px-4">
+    <div className="fixed top-[calc(1rem+env(safe-area-inset-top))] inset-x-0 z-[100] flex justify-center pointer-events-none px-4">
       <div className={`
-        animate-slide-down backdrop-blur-xl px-6 py-3 rounded-2xl flex items-center gap-4 min-w-[320px] max-w-md transition-colors duration-300
+        animate-slide-down backdrop-blur-xl px-4 sm:px-6 py-3 rounded-2xl flex items-center gap-3 sm:gap-4 w-full max-w-md transition-colors duration-300
         ${isLight 
             ? 'bg-white/60 border border-white/50 shadow-[0_8px_32px_rgba(0,0,0,0.08)] text-gray-800' 
             : 'bg-[#161616]/80 border border-violet-500/30 shadow-[0_0_30px_rgba(139,92,246,0.15)] text-[var(--text-main)]'}

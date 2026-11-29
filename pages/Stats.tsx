@@ -420,18 +420,19 @@ const Stats = () => {
   const dayRowLabels = settings.language === 'it' ? ['L', '', 'M', '', 'V', '', 'D'] : ['M', '', 'W', '', 'F', '', 'S'];
 
   return (
-    <div className="p-8 max-w-6xl mx-auto min-h-screen pb-20">
+    <div className="px-4 pt-3 pb-10 sm:p-6 md:p-8 max-w-6xl mx-auto min-h-[calc(100dvh-5rem)] md:min-h-screen">
       {/* Badges Modal */}
       {showBadgesModal && (
         <div
           onClick={() => setShowBadgesModal(false)}
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-fade-in"
+          className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm p-0 sm:p-4 animate-fade-in"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-[var(--bg-card)] w-full max-w-4xl rounded-2xl border border-[var(--border)] shadow-2xl overflow-hidden max-h-[85vh] flex flex-col"
+            className="bg-[var(--bg-card)] w-full max-w-4xl rounded-t-3xl sm:rounded-2xl border-t sm:border border-[var(--border)] shadow-2xl overflow-hidden max-h-[88dvh] flex flex-col"
           >
-            <div className="p-5 border-b border-[var(--border)] flex justify-between items-center bg-[var(--bg-card)] shrink-0">
+            <div className="w-10 h-1 rounded-full bg-[var(--border)] mx-auto mt-2.5 sm:hidden" />
+            <div className="p-4 sm:p-5 border-b border-[var(--border)] flex justify-between items-center bg-[var(--bg-card)] shrink-0">
               <div>
                 <h2 className="text-xl font-bold text-[var(--text-main)] flex items-center gap-2">
                   <Award className="text-amber-500" /> {t('stats.badges')}
@@ -498,31 +499,31 @@ const Stats = () => {
       )}
 
       {/* DNA & BURNOUT SECTION */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-8">
-        <div className="bg-[var(--bg-card)] p-6 rounded-xl border border-[var(--border)] relative overflow-hidden group shadow-sm transition-colors flex flex-col justify-between">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-5 mb-6 sm:mb-8">
+        <div className="bg-[var(--bg-card)] p-4 sm:p-6 rounded-xl border border-[var(--border)] relative overflow-hidden group shadow-sm transition-colors flex flex-col justify-between">
           <div className="absolute top-0 right-0 p-3 opacity-10 group-hover:opacity-20 transition-opacity text-[var(--text-main)]">
-            <Activity size={64} />
+            <Activity size={48} className="sm:w-16 sm:h-16" />
           </div>
           <div>
-            <div className="flex items-center gap-2 mb-2 font-medium text-[var(--text-muted)] text-xs uppercase tracking-wider">
-              <Brain size={14} /> {t('stats.dna')}
+            <div className="flex items-center gap-1.5 sm:gap-2 mb-1.5 sm:mb-2 font-medium text-[var(--text-muted)] text-[10px] sm:text-xs uppercase tracking-wider">
+              <Brain size={13} /> {t('stats.dna')}
             </div>
-            <div className="flex items-center gap-3 mb-2">
-              {hasData ? getChronotypeIcon() : <div className="w-5 h-5 rounded-full bg-[var(--bg-input)] animate-pulse" />}
-              <span className="text-xl font-bold text-[var(--text-main)]">
+            <div className="flex items-center gap-2 sm:gap-3 mb-1.5 sm:mb-2">
+              {hasData ? getChronotypeIcon() : <div className="w-4 h-4 sm:w-5 sm:h-5 rounded-full bg-[var(--bg-input)] animate-pulse" />}
+              <span className="text-base sm:text-xl font-bold text-[var(--text-main)] leading-tight">
                 {hasData ? getChronotypeLabel(dna.chronotype) : t('stats.calibrating')}
               </span>
             </div>
           </div>
-          <p className="text-xs text-[var(--text-muted)]">{hasData ? t('stats.peak') : t('stats.pending')}</p>
+          <p className="text-[11px] sm:text-xs text-[var(--text-muted)]">{hasData ? t('stats.peak') : t('stats.pending')}</p>
         </div>
 
-        <div className="bg-[var(--bg-card)] p-6 rounded-xl border border-[var(--border)] shadow-sm flex flex-col justify-between">
+        <div className="bg-[var(--bg-card)] p-4 sm:p-6 rounded-xl border border-[var(--border)] shadow-sm flex flex-col justify-between">
           <div>
-            <div className="flex items-center gap-2 mb-2 font-medium text-[var(--text-muted)] text-xs uppercase tracking-wider">
-              <Battery size={14} /> {t('stats.burnout')}
+            <div className="flex items-center gap-1.5 sm:gap-2 mb-1.5 sm:mb-2 font-medium text-[var(--text-muted)] text-[10px] sm:text-xs uppercase tracking-wider">
+              <Battery size={13} /> {t('stats.burnout')}
             </div>
-            <div className={`text-xl font-bold mb-1 ${hasData ? getBurnoutColor() : 'text-[var(--text-muted)]'}`}>
+            <div className={`text-base sm:text-xl font-bold mb-1 ${hasData ? getBurnoutColor() : 'text-[var(--text-muted)]'}`}>
               {hasData ? getBurnoutLabel(dna.burnoutRisk) : t('stats.stable')}
             </div>
           </div>
@@ -531,28 +532,28 @@ const Stats = () => {
           </div>
         </div>
 
-        <div className="bg-[var(--bg-card)] p-6 rounded-xl border border-[var(--border)] shadow-sm flex flex-col justify-between">
-          <div className="flex items-center gap-2 mb-2 font-medium text-[var(--text-muted)] text-xs uppercase tracking-wider">
-            <Target size={14} /> {t('stats.focusSpan')}
+        <div className="bg-[var(--bg-card)] p-4 sm:p-6 rounded-xl border border-[var(--border)] shadow-sm flex flex-col justify-between">
+          <div className="flex items-center gap-1.5 sm:gap-2 mb-1.5 sm:mb-2 font-medium text-[var(--text-muted)] text-[10px] sm:text-xs uppercase tracking-wider">
+            <Target size={13} /> {t('stats.focusSpan')}
           </div>
-          <div className={`text-xl font-bold ${hasData ? getFocusColor(dna.averageSessionDuration) : 'text-[var(--text-main)]'}`}>
+          <div className={`text-base sm:text-xl font-bold ${hasData ? getFocusColor(dna.averageSessionDuration) : 'text-[var(--text-main)]'}`}>
             {hasData ? `${dna.averageSessionDuration} ${t('settings.minutes')}` : '--'}
           </div>
         </div>
 
-        <div className="bg-[var(--bg-card)] p-6 rounded-xl border border-[var(--border)] shadow-sm flex flex-col justify-between relative overflow-hidden">
+        <div className="bg-[var(--bg-card)] p-4 sm:p-6 rounded-xl border border-[var(--border)] shadow-sm flex flex-col justify-between relative overflow-hidden">
           <div className="absolute right-0 top-0 p-3 opacity-5 text-emerald-500">
-            <TrendingUp size={64} />
+            <TrendingUp size={48} className="sm:w-16 sm:h-16" />
           </div>
           <div>
-            <div className="flex items-center gap-2 mb-2 font-medium text-[var(--text-muted)] text-xs uppercase tracking-wider">
-              <GraduationCap size={14} /> {t('stats.aiPredicted')}
+            <div className="flex items-center gap-1.5 sm:gap-2 mb-1.5 sm:mb-2 font-medium text-[var(--text-muted)] text-[10px] sm:text-xs uppercase tracking-wider">
+              <GraduationCap size={13} /> {t('stats.aiPredicted')}
             </div>
-            <div className="flex items-end gap-2">
-              <div className={`text-3xl font-bold ${gradePrediction.hasGrades && gradePrediction.score >= 24 ? 'text-emerald-500' : gradePrediction.hasGrades && gradePrediction.score >= 18 ? 'text-[var(--text-main)]' : 'text-amber-500'}`}>
+            <div className="flex items-end gap-1.5 sm:gap-2">
+              <div className={`text-2xl sm:text-3xl font-bold ${gradePrediction.hasGrades && gradePrediction.score >= 24 ? 'text-emerald-500' : gradePrediction.hasGrades && gradePrediction.score >= 18 ? 'text-[var(--text-main)]' : 'text-amber-500'}`}>
                 {gradePrediction.hasGrades ? formatStat(gradePrediction.score) : '-'}
               </div>
-              {gradePrediction.hasGrades && <span className="text-sm text-[var(--text-muted)] mb-1">/30</span>}
+              {gradePrediction.hasGrades && <span className="text-xs sm:text-sm text-[var(--text-muted)] mb-0.5 sm:mb-1">/30</span>}
             </div>
           </div>
           <div className="flex flex-col gap-1 mt-1">
@@ -583,7 +584,7 @@ const Stats = () => {
       </div>
 
       {/* METRICS GRID */}
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4 mb-8">
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 sm:gap-4 mb-6 sm:mb-8">
         {[
           { icon: Target, label: t('stats.focus'), val: hasData ? `${stats.focusScore}%` : '-', sub: t('stats.distractionFree'), color: 'text-blue-500' },
           { icon: Clock, label: t('stats.discipline'), val: hasData ? `${stats.disciplineScore}%` : '-', sub: t('stats.tasksAndConsistency'), color: 'text-violet-500' },
@@ -592,20 +593,20 @@ const Stats = () => {
           { icon: Flame, label: t('stats.streak'), val: `${stats.streak} ${t('stats.days')}`, sub: t('stats.dailyHabit'), color: 'text-orange-500' },
           { icon: Award, label: t('stats.dedication'), val: totalHoursDisplay, sub: t('stats.totalStudyTime'), color: 'text-amber-500' }
         ].map((item, idx) => (
-          <div key={idx} className="bg-[var(--bg-card)] p-5 rounded-xl border border-[var(--border)] shadow-sm">
-            <div className={`flex items-center gap-2 mb-2 font-medium text-xs ${item.color}`}>
-              <item.icon size={16} /> {item.label}
+          <div key={idx} className="bg-[var(--bg-card)] p-4 sm:p-5 rounded-xl border border-[var(--border)] shadow-sm">
+            <div className={`flex items-center gap-1.5 sm:gap-2 mb-1.5 sm:mb-2 font-medium text-[11px] sm:text-xs ${item.color}`}>
+              <item.icon size={15} className="shrink-0" /> <span className="leading-tight">{item.label}</span>
             </div>
-            <div className="text-2xl font-bold text-[var(--text-main)]">{item.val}</div>
-            <p className="text-[11px] text-[var(--text-muted)] mt-1">{item.sub}</p>
+            <div className="text-lg sm:text-2xl font-bold text-[var(--text-main)]">{item.val}</div>
+            <p className="text-[10px] sm:text-[11px] text-[var(--text-muted)] mt-1 leading-snug">{item.sub}</p>
           </div>
         ))}
       </div>
 
       {/* NEW: STUDY HEATMAP (GITHUB-STYLE) + WEEKLY HOURS BAR CHART */}
-      <div className="grid lg:grid-cols-12 gap-6 mb-8">
+      <div className="grid lg:grid-cols-12 gap-5 sm:gap-6 mb-6 sm:mb-8">
         {/* Heatmap (7 cols) */}
-        <div className="lg:col-span-7 bg-[var(--bg-card)] p-6 rounded-2xl border border-[var(--border)] shadow-sm flex flex-col justify-between">
+        <div className="lg:col-span-7 bg-[var(--bg-card)] p-4 sm:p-6 rounded-2xl border border-[var(--border)] shadow-sm flex flex-col justify-between min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <h2 className="text-base font-bold text-[var(--text-main)] flex items-center gap-2">
               <Calendar size={18} className="text-violet-500" />
@@ -665,7 +666,7 @@ const Stats = () => {
             </div>
           </div>
 
-          <div className="flex items-center justify-between pt-3 mt-2 border-t border-[var(--border)] text-[10px] text-[var(--text-muted)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-3 mt-2 border-t border-[var(--border)] text-[10px] text-[var(--text-muted)]">
             <span>
               {t('stats.heatmap.bestDay')}: <strong className="text-[var(--text-main)] font-mono">{heatmapData.bestDayMins} min</strong>
             </span>
@@ -681,7 +682,7 @@ const Stats = () => {
         </div>
 
         {/* Weekly Hours BarChart (5 cols) */}
-        <div className="lg:col-span-5 bg-[var(--bg-card)] p-6 rounded-2xl border border-[var(--border)] shadow-sm flex flex-col justify-between">
+        <div className="lg:col-span-5 bg-[var(--bg-card)] p-4 sm:p-6 rounded-2xl border border-[var(--border)] shadow-sm flex flex-col justify-between min-w-0">
           <div className="flex items-center justify-between gap-2 mb-4">
             <h2 className="text-base font-bold text-[var(--text-main)] flex items-center gap-2">
               <BarChart3 size={18} className="text-violet-500" />
@@ -708,7 +709,7 @@ const Stats = () => {
             </ResponsiveContainer>
           </div>
 
-          <div className="flex items-center justify-between pt-3 mt-2 border-t border-[var(--border)] text-[10px] text-[var(--text-muted)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-3 mt-2 border-t border-[var(--border)] text-[10px] text-[var(--text-muted)]">
             <span>{t('stats.weeklyChart.subtitle')}</span>
             <span className="font-mono text-[var(--text-main)] font-bold">
               {t('stats.weeklyChart.thisWeek')}: {weeklyHoursData.thisWeekHours}h
@@ -718,7 +719,7 @@ const Stats = () => {
       </div>
 
       {/* NEW: GRADUATION BASE (/110), CFU TRACKER & WHAT-IF SIMULATOR */}
-      <div className="bg-[var(--bg-card)] p-6 rounded-2xl border border-[var(--border)] shadow-sm mb-8">
+      <div className="bg-[var(--bg-card)] p-4 sm:p-6 rounded-2xl border border-[var(--border)] shadow-sm mb-6 sm:mb-8">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
           <div>
             <h2 className="text-lg font-bold text-[var(--text-main)] flex items-center gap-2">
@@ -906,9 +907,9 @@ const Stats = () => {
       </div>
 
       {/* RADAR + METHODOLOGY */}
-      <div className="grid lg:grid-cols-3 gap-8">
-        <div className="lg:col-span-2">
-          <div className="bg-[var(--bg-card)] p-8 rounded-xl border border-[var(--border)] shadow-sm h-full min-h-[400px] relative">
+      <div className="grid lg:grid-cols-3 gap-6 sm:gap-8">
+        <div className="lg:col-span-2 min-w-0">
+          <div className="bg-[var(--bg-card)] p-4 sm:p-8 rounded-xl border border-[var(--border)] shadow-sm h-full min-h-[340px] sm:min-h-[400px] relative overflow-hidden">
             <h2 className="text-lg font-bold mb-6 text-[var(--text-main)] flex items-center gap-2">
               <Dna className="text-violet-500" size={20} /> {t('stats.dnaVisual')}
             </h2>
@@ -922,11 +923,11 @@ const Stats = () => {
               </div>
             )}
 
-            <div className="h-80 w-full outline-none focus:outline-none" style={{ minHeight: '320px', height: '320px' }}>
+            <div className="h-72 sm:h-80 w-full outline-none focus:outline-none overflow-hidden" style={{ minHeight: '288px' }}>
               <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} className="outline-none focus:outline-none">
-                <RadarChart cx="50%" cy="50%" outerRadius="80%" data={radarData}>
+                <RadarChart cx="50%" cy="50%" outerRadius="64%" data={radarData}>
                   <PolarGrid stroke="var(--border)" />
-                  <PolarAngleAxis dataKey="subject" tick={{ fill: 'var(--text-muted)', fontSize: 12 }} />
+                  <PolarAngleAxis dataKey="subject" tick={{ fill: 'var(--text-muted)', fontSize: 10 }} />
                   <PolarRadiusAxis angle={30} domain={[0, 100]} tick={false} axisLine={false} />
                   <Radar
                     name="DNA"

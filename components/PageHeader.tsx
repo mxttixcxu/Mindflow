@@ -30,39 +30,53 @@ const PageHeader: React.FC<PageHeaderProps> = ({ title, icon: Icon, subtitle, ex
   };
 
   return (
-    <header className={`mb-6 flex items-start justify-between border-b border-[var(--border)] pb-4 bg-[var(--bg-main)] z-20 pt-4 -mt-4 gap-4 ${isFocusSessionActive ? 'static' : 'sticky top-0'}`}>
-      <div>
-        <h1 className="text-2xl font-bold text-[var(--text-main)] flex items-center gap-3">
-          {Icon && <Icon className="text-[var(--text-muted)]" size={24} />}
-          {title}
-          {extra}
-        </h1>
-        {subtitle && <p className="text-[var(--text-muted)] text-sm mt-1">{subtitle}</p>}
+    <header className={`mb-4 sm:mb-6 -mx-4 px-4 sm:mx-0 sm:px-0 flex items-center justify-between border-b border-[var(--border)]/80 pb-3 sm:pb-4 bg-[var(--bg-main)]/90 backdrop-blur-xl z-30 pt-2.5 sm:pt-4 -mt-3 sm:-mt-4 gap-3 ${isFocusSessionActive ? 'static' : 'sticky top-[env(safe-area-inset-top)] md:top-0'}`}>
+      <div className="min-w-0 flex-1 flex items-center gap-2.5 sm:gap-3">
+        {Icon && (
+          <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-violet-500/10 border border-violet-500/20 flex items-center justify-center text-violet-400 shrink-0">
+            <Icon size={18} className="sm:w-5 sm:h-5" />
+          </div>
+        )}
+        <div className="min-w-0 flex-1">
+          <h1 className="text-lg sm:text-2xl font-bold text-[var(--text-main)] flex items-center gap-2 leading-tight tracking-tight">
+            <span className="truncate">{title}</span>
+            {extra}
+          </h1>
+          {subtitle && (
+            <p className="text-[var(--text-muted)] text-[11px] sm:text-sm mt-0.5 truncate sm:whitespace-normal">
+              {subtitle}
+            </p>
+          )}
+        </div>
       </div>
 
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
         <button
           onClick={toggleFocusSession}
-          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium transition-all border shadow-sm ${
+          className={`flex items-center justify-center gap-1.5 h-9 px-2.5 sm:px-3 rounded-full sm:rounded-xl text-xs font-semibold transition-all border shadow-sm active:scale-95 ${
             isFocusSessionActive
               ? 'bg-violet-500/20 text-violet-300 border-violet-500/40'
               : 'bg-[var(--bg-card)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text-main)] hover:border-[var(--text-muted)]'
           }`}
           title="Ctrl+Shift+F / Esc"
+          aria-label={isFocusSessionActive ? t('focus.exit') : t('nav.focusSession')}
         >
-          <Focus size={14} className={isFocusSessionActive ? 'text-violet-400 animate-pulse' : ''} />
+          <Focus size={15} className={isFocusSessionActive ? 'text-violet-400 animate-pulse' : ''} />
           <span className="hidden sm:inline">{isFocusSessionActive ? t('focus.exit') : t('nav.focusSession')}</span>
         </button>
 
         <button 
           onClick={() => setTimerVisibility(!timer.isVisible)}
-          className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-sm font-mono transition-all border shadow-sm ${getTimerStyles()}`}
+          className={`flex items-center justify-center gap-1.5 h-9 px-2.5 sm:px-3 rounded-full sm:rounded-xl text-xs sm:text-sm font-mono font-bold transition-all border shadow-sm active:scale-95 ${getTimerStyles()}`}
+          aria-label={t('nav.timer')}
         >
-          <Timer size={16} />
-          {timer.isActive 
-            ? `${Math.floor(timer.timeLeft / 60)}:${(timer.timeLeft % 60).toString().padStart(2, '0')}` 
-            : t('nav.timer')
-          }
+          <Timer size={15} />
+          <span className={timer.isActive ? 'inline tabular-nums' : 'hidden sm:inline'}>
+            {timer.isActive 
+              ? `${Math.floor(timer.timeLeft / 60)}:${(timer.timeLeft % 60).toString().padStart(2, '0')}` 
+              : t('nav.timer')
+            }
+          </span>
         </button>
       </div>
     </header>

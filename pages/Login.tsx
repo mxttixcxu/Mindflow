@@ -128,10 +128,10 @@ const Login = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[var(--bg-main)] flex items-center justify-center p-4 transition-colors duration-300 animate-fade-in">
+    <div className="min-h-[100dvh] bg-[var(--bg-main)] flex items-center justify-center px-4 pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] transition-colors duration-300 animate-fade-in">
       <div className="w-full max-w-sm">
-        <div className="text-center mb-10 flex flex-col items-center">
-          <div className="relative w-12 h-12 flex items-center justify-center text-[var(--text-main)] mb-4 animate-scale-in">
+        <div className="text-center mb-7 sm:mb-10 flex flex-col items-center">
+          <div className="relative w-12 h-12 flex items-center justify-center text-[var(--text-main)] mb-3 sm:mb-4 animate-scale-in">
             <Hexagon className="fill-transparent stroke-[1.5px]" size={48} />
             <div className="absolute w-3 h-3 bg-current rounded-full"></div>
           </div>
@@ -139,7 +139,7 @@ const Login = () => {
           <p className="text-[var(--text-muted)] text-xs mt-2 font-mono">{t('auth.tagline')}</p>
         </div>
 
-        <div className="bg-[var(--bg-card)] border border-[var(--border)] rounded-xl p-8 shadow-2xl relative overflow-hidden">
+        <div className="bg-[var(--bg-card)] border border-[var(--border)] rounded-2xl sm:rounded-xl p-5 sm:p-8 shadow-2xl relative overflow-hidden">
            
            {/* Header */}
            <h2 className="text-lg font-medium text-[var(--text-main)] mb-6 border-b border-[var(--border)] pb-4 flex justify-between items-center">

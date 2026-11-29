@@ -643,7 +643,7 @@ const CardStudy = () => {
     const totalDueAll = decks.reduce((acc, d) => acc + d.cards.filter(c => isCardDue(c, todayStr)).length, 0);
 
     return (
-      <div className="p-8 max-w-6xl mx-auto min-h-screen flex flex-col animate-fade-in">
+      <div className="px-4 pt-3 pb-6 sm:p-6 md:p-8 max-w-6xl mx-auto min-h-[calc(100dvh-5rem)] md:min-h-screen flex flex-col animate-fade-in">
         <PageHeader title={t('cardStudy.title')} icon={Layers} subtitle={t('cardStudy.subtitle')} />
 
         {error && (
@@ -868,7 +868,7 @@ const CardStudy = () => {
 
             {uploadTab === 'files' ? (
               <div
-                className="w-full max-w-xl border-2 border-dashed border-[var(--border)] rounded-3xl p-8 flex flex-col items-center justify-center bg-[var(--bg-card)] hover:bg-[var(--bg-input)] cursor-pointer transition-all duration-300 group hover:border-violet-500/50"
+                className="w-full max-w-xl border-2 border-dashed border-[var(--border)] rounded-3xl p-5 sm:p-8 flex flex-col items-center justify-center bg-[var(--bg-card)] hover:bg-[var(--bg-input)] cursor-pointer transition-all duration-300 group hover:border-violet-500/50"
                 onClick={() => fileInputRef.current?.click()}
               >
                 <input
@@ -961,7 +961,7 @@ const CardStudy = () => {
     const dueCount = activeDeck.cards.filter(c => isCardDue(c, todayStr)).length;
 
     return (
-      <div className="p-8 max-w-5xl mx-auto min-h-screen animate-fade-in pb-20">
+      <div className="px-4 pt-3 pb-10 sm:p-6 md:p-8 max-w-5xl mx-auto min-h-[calc(100dvh-5rem)] md:min-h-screen animate-fade-in">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-6 pb-4 border-b border-[var(--border)]">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -1181,7 +1181,7 @@ const CardStudy = () => {
       : `${topicFocus || (isIt ? 'Appunti di studio' : 'Study Notes')}`;
 
     return (
-      <div className="p-8 max-w-4xl mx-auto min-h-screen flex flex-col justify-center animate-scale-in">
+      <div className="px-4 pt-3 pb-6 sm:p-6 md:p-8 max-w-4xl mx-auto min-h-[calc(100dvh-5rem)] md:min-h-screen flex flex-col justify-center animate-scale-in">
         <h2 className="text-3xl font-bold text-center mb-2 text-[var(--text-main)]">{t('cardStudy.modeSelect')}</h2>
 
         <div className="text-center mb-6 flex flex-wrap items-center justify-center gap-2">
@@ -1287,7 +1287,7 @@ const CardStudy = () => {
     const intervals = currentCard ? previewSM2Intervals(currentCard, settings.language) : null;
 
     return (
-      <div className="p-4 sm:p-8 max-w-5xl mx-auto min-h-screen flex flex-col">
+      <div className="px-4 pt-3 pb-6 sm:p-6 md:p-8 max-w-5xl mx-auto min-h-[calc(100dvh-5rem)] md:min-h-screen flex flex-col">
         <PageHeader title={activeDeck ? activeDeck.title : t('cardStudy.title')} icon={Layers} subtitle={activeDeck?.subject} />
         <div className="flex-1 flex flex-col items-center justify-center py-4 sm:py-6 w-full animate-scale-in relative">
           {/* Top info & Audio Flashcards controls */}
@@ -1341,7 +1341,7 @@ const CardStudy = () => {
           )}
 
           <div
-            className="relative w-full max-w-2xl aspect-[4/3] sm:aspect-[3/2] group cursor-pointer mb-6 sm:mb-8 touch-pan-y select-none"
+            className="relative w-full max-w-2xl min-h-[290px] sm:min-h-[360px] aspect-[4/3] sm:aspect-[3/2] group cursor-pointer mb-5 sm:mb-8 touch-pan-y select-none"
             style={{
               perspective: '1200px',
               transform: swipeDeltaX !== 0 ? `translateX(${swipeDeltaX}px) rotate(${swipeDeltaX * 0.04}deg)` : undefined,
@@ -1374,8 +1374,8 @@ const CardStudy = () => {
               style={{ transformStyle: 'preserve-3d', transform: isFlipped ? 'rotateY(180deg)' : 'rotateY(0deg)' }}
             >
               {/* Front Side */}
-              <div className="absolute inset-0 w-full h-full bg-[var(--bg-card)] border border-[var(--border)] rounded-3xl flex flex-col p-8 md:p-12 z-10 shadow-lg" style={{ backfaceVisibility: 'hidden' }}>
-                <div className="flex justify-between items-center mb-4">
+              <div className="absolute inset-0 w-full h-full bg-[var(--bg-card)] border border-[var(--border)] rounded-3xl flex flex-col p-5 sm:p-8 md:p-12 z-10 shadow-lg" style={{ backfaceVisibility: 'hidden' }}>
+                <div className="flex justify-between items-center mb-3 sm:mb-4">
                   <div className="flex items-center gap-2">
                     <div className="w-2 h-2 rounded-full bg-violet-500 animate-pulse" />
                     <span className="text-xs font-mono text-[var(--text-muted)] uppercase tracking-widest">{t('cardStudy.front')}</span>
@@ -1383,19 +1383,19 @@ const CardStudy = () => {
                   <Rotate3D size={16} className="text-[var(--text-muted)] opacity-50" />
                 </div>
                 <div className="flex-1 flex items-center justify-center text-center overflow-y-auto custom-scrollbar">
-                  <div className="text-2xl md:text-3xl font-bold text-[var(--text-main)] leading-tight select-none">
+                  <div className="text-xl sm:text-2xl md:text-3xl font-bold text-[var(--text-main)] leading-snug sm:leading-tight select-none">
                     <RichText content={currentCard?.front || ''} />
                   </div>
                 </div>
-                <div className="mt-4 text-center text-[10px] text-[var(--text-muted)] uppercase tracking-wider opacity-60">{t('cardStudy.flip')}</div>
+                <div className="mt-3 sm:mt-4 text-center text-[10px] text-[var(--text-muted)] uppercase tracking-wider opacity-60">{t('cardStudy.flip')}</div>
               </div>
 
               {/* Back Side */}
               <div
-                className="absolute inset-0 w-full h-full bg-[var(--bg-card)] border-2 border-emerald-500/40 rounded-3xl flex flex-col p-8 md:p-12 shadow-2xl z-10"
+                className="absolute inset-0 w-full h-full bg-[var(--bg-card)] border-2 border-emerald-500/40 rounded-3xl flex flex-col p-5 sm:p-8 md:p-12 shadow-2xl z-10"
                 style={{ backfaceVisibility: 'hidden', transform: 'rotateY(180deg)' }}
               >
-                <div className="flex justify-between items-center mb-4">
+                <div className="flex justify-between items-center mb-3 sm:mb-4">
                   <div className="flex items-center gap-2">
                     <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
                     <span className="text-xs font-mono font-bold text-emerald-500 uppercase tracking-widest">{t('cardStudy.back')}</span>
@@ -1406,17 +1406,17 @@ const CardStudy = () => {
                   </div>
                 </div>
                 <div className="flex-1 flex items-center justify-center text-center w-full overflow-hidden">
-                  <div className="text-lg md:text-xl font-medium text-[var(--text-main)] leading-relaxed overflow-y-auto max-h-full custom-scrollbar w-full px-2">
-                    <RichText content={currentCard?.back || ''} className="text-lg md:text-xl text-[var(--text-main)]" />
+                  <div className="text-base sm:text-lg md:text-xl font-medium text-[var(--text-main)] leading-relaxed overflow-y-auto max-h-full custom-scrollbar w-full px-1 sm:px-2">
+                    <RichText content={currentCard?.back || ''} className="text-base sm:text-lg md:text-xl text-[var(--text-main)]" />
                   </div>
                 </div>
-                <div className="mt-4 text-center text-[10px] text-[var(--text-muted)] uppercase tracking-wider opacity-60">{t('cardStudy.flip')}</div>
+                <div className="mt-3 sm:mt-4 text-center text-[10px] text-[var(--text-muted)] uppercase tracking-wider opacity-60">{t('cardStudy.flip')}</div>
               </div>
             </div>
           </div>
 
-          {/* 4 SM-2 Anki-style Rating Buttons */}
-          <div className={`grid grid-cols-4 gap-2.5 w-full max-w-2xl transition-all duration-300 ${isFlipped ? 'opacity-100 pointer-events-auto delay-200' : 'opacity-0 pointer-events-none'}`}>
+          {/* 4 SM-2 Anki-style Rating Buttons (2x2 on mobile, 4x1 on tablet/desktop) */}
+          <div className={`grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-2.5 w-full max-w-2xl transition-all duration-300 ${isFlipped ? 'opacity-100 pointer-events-auto delay-200' : 'opacity-0 pointer-events-none'}`}>
             {[
               { id: 'again' as SM2Rating, keyHint: '1', label: t('cardStudy.again'), cls: 'bg-rose-500/10 border-rose-500/30 text-rose-500 hover:bg-rose-500 hover:text-white' },
               { id: 'hard' as SM2Rating, keyHint: '2', label: t('cardStudy.hard'), cls: 'bg-amber-500/10 border-amber-500/30 text-amber-500 hover:bg-amber-500 hover:text-black' },
@@ -1461,7 +1461,7 @@ const CardStudy = () => {
     const progressPercent = questions.length > 0 ? Math.round((answeredCount / questions.length) * 100) : 0;
 
     return (
-      <div className="p-8 max-w-4xl mx-auto min-h-screen flex flex-col animate-slide-up">
+      <div className="px-4 pt-3 pb-24 sm:p-6 md:p-8 max-w-4xl mx-auto min-h-[calc(100dvh-5rem)] md:min-h-screen flex flex-col animate-slide-up">
         <div className="mb-6 pb-4 border-b border-[var(--border)]">
           <div className="flex items-center justify-between mb-3">
             <div>
@@ -1552,7 +1552,7 @@ const CardStudy = () => {
           ))}
         </div>
 
-        <div className={`fixed bottom-16 md:bottom-0 right-0 p-4 bg-[var(--bg-card)]/95 backdrop-blur-md border-t border-[var(--border)] z-20 flex justify-center shadow-2xl transition-all duration-300 ${isFocusSessionActive ? 'left-0' : 'left-0 md:left-64'}`}>
+        <div className={`fixed bottom-[calc(4.25rem+env(safe-area-inset-bottom))] md:bottom-0 right-0 p-3 sm:p-4 bg-[var(--bg-card)]/95 backdrop-blur-md border-t border-[var(--border)] z-20 flex justify-center shadow-2xl transition-all duration-300 ${isFocusSessionActive ? 'left-0' : 'left-0 md:left-64'}`}>
           <button
             onClick={submitQuiz}
             className="bg-emerald-600 hover:bg-emerald-700 text-white px-8 py-3 rounded-xl font-bold flex items-center gap-2 shadow-lg shadow-emerald-500/20 transition-all transform hover:scale-105"
@@ -1566,8 +1566,8 @@ const CardStudy = () => {
 
   if (mode === 'quiz_results' && evaluation) {
     return (
-      <div className="p-8 max-w-4xl mx-auto min-h-screen animate-fade-in pb-16">
-        <div className="bg-[var(--bg-card)] p-8 rounded-3xl border border-[var(--border)] text-center mb-8 relative overflow-hidden">
+      <div className="px-4 pt-3 pb-10 sm:p-6 md:p-8 max-w-4xl mx-auto min-h-[calc(100dvh-5rem)] md:min-h-screen animate-fade-in">
+        <div className="bg-[var(--bg-card)] p-5 sm:p-8 rounded-3xl border border-[var(--border)] text-center mb-6 sm:mb-8 relative overflow-hidden">
           <div className="absolute top-0 left-0 w-full h-2 bg-gradient-to-r from-rose-500 via-amber-500 to-emerald-500" />
           <h2 className="text-sm font-bold text-[var(--text-muted)] uppercase tracking-widest mb-2">{t('cardStudy.score')}</h2>
           <div className="text-6xl font-bold text-[var(--text-main)] mb-4 flex items-center justify-center gap-2">

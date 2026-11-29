@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode, useMemo, useRef } from 'react';
 import { dbService } from '../services/DatabaseService';
-import { syncService } from '../services/SyncService';
+import { syncService, countBundleItems, mergeUserBundles } from '../services/SyncService';
 import { useAuth } from './AuthContext';
 import { translations } from '../utils/translations';
 import { normalizeDate, addDaysToLocalDate } from '../utils/dateUtils';
@@ -192,6 +192,8 @@ interface StudyContextType {
   // Multi-device & Cloud Sync
   syncStatus: 'idle' | 'syncing' | 'synced' | 'error';
   syncBackend: 'supabase' | 'local-server' | 'offline';
+  syncLanUrls: string[];
+  syncServerOutdated: boolean;
   lastSyncedAt: number | null;
   syncNow: () => Promise<boolean>;
 
@@ -217,7 +219,7 @@ const StudyContext = createContext<StudyContextType | undefined>(undefined);
 const TimerContext = createContext<TimerContextType | undefined>(undefined);
 
 export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const { user, updateUserStats, refreshUserFromDb } = useAuth();
+  const { user, updateUserStats, refreshUserFromDb, applySyncedUser } = useAuth();
   
   // --- STATE ---
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -229,8 +231,12 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   // --- SYNC STATE ---
   const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
   const [syncBackend, setSyncBackend] = useState<'supabase' | 'local-server' | 'offline'>('local-server');
+  const [syncLanUrls, setSyncLanUrls] = useState<string[]>([]);
+  const [syncServerOutdated, setSyncServerOutdated] = useState<boolean>(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const syncDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isSyncingRef = useRef<boolean>(false);
+  const userIdRef = useRef<string | null>(null);
   const settingsRef = useRef<AppSettings | null>(null);
   
   const [isFocusSessionActive, setIsFocusSessionActive] = useState<boolean>(() => {
@@ -637,6 +643,10 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       settingsRef.current = settings;
   }, [settings]);
 
+  useEffect(() => {
+      userIdRef.current = user?.id || null;
+  }, [user?.id]);
+
   // --- MULTI-DEVICE & CLOUD SYNC ENGINE ---
   const reloadLocalStateForUser = useCallback((userId: string) => {
       setTasks(dbService.getTasks(userId));
@@ -657,92 +667,223 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       refreshUserFromDb();
   }, [refreshUserFromDb]);
 
-  const syncNow = useCallback(async (): Promise<boolean> => {
-      if (!user) return false;
-      const userRec = dbService.getUserById(user.id);
+  const performSync = useCallback(async (mode: 'full' | 'poll' = 'full'): Promise<boolean> => {
+      const activeUserId = userIdRef.current;
+      if (!activeUserId) return false;
+      if (isSyncingRef.current) return false;
+
+      const userRec = dbService.getUserById(activeUserId);
       if (!userRec) return false;
 
-      setSyncStatus('syncing');
+      isSyncingRef.current = true;
+      if (mode === 'full') setSyncStatus('syncing');
+
       try {
-          const backend = await syncService.getServerSyncBackend();
-          setSyncBackend(backend);
+          if (mode === 'full') {
+              const info = await syncService.getServerSyncInfo();
+              setSyncBackend(info.backend);
+              setSyncLanUrls(info.lanUrls);
+              setSyncServerOutdated(info.serverOutdated);
+              if (info.serverOutdated && info.backend === 'offline') {
+                  setSyncStatus('error');
+                  return false;
+              }
+          }
 
-          // 1. Check if another device pushed newer data first
-          const remote = await syncService.pullBundle(userRec.email, userRec.password);
-          const localTs = Number(localStorage.getItem(`mindflow_sync_ts_${user.id}`) || '0');
+          const localTs = Number(localStorage.getItem(`mindflow_sync_ts_${activeUserId}`) || '0');
+          const localEditAt = Number(localStorage.getItem(`mindflow_local_edit_${activeUserId}`) || '0');
+          const hasLocalUnsyncedEdits = localEditAt > localTs;
 
-          if (remote && remote.updatedAt > localTs) {
-              dbService.importUserBundle(remote);
-              localStorage.setItem(`mindflow_sync_ts_${user.id}`, String(remote.updatedAt));
-              reloadLocalStateForUser(user.id);
-              setLastSyncedAt(remote.updatedAt);
+          // 1. Check remote state (lightweight check when polling & no local edits)
+          const sinceTs = mode === 'poll' && !hasLocalUnsyncedEdits && localTs > 0 ? localTs : undefined;
+          const remoteRes = await syncService.remoteAuth(userRec.email, userRec.password, sinceTs);
+
+          if (remoteRes.serverOutdated) {
+              setSyncServerOutdated(true);
+              setSyncBackend('offline');
+              setSyncStatus('error');
+              return false;
+          }
+          setSyncServerOutdated(false);
+
+          if (remoteRes.found && remoteRes.authorized && remoteRes.unchanged && !hasLocalUnsyncedEdits) {
               setSyncStatus('synced');
+              if (remoteRes.updatedAt) setLastSyncedAt(remoteRes.updatedAt);
               return true;
           }
 
-          // 2. Push local state to server / Supabase
-          const bundle = dbService.exportUserBundle(user.id, settingsRef.current || undefined);
-          if (!bundle) {
+          const localBundle = dbService.exportUserBundle(activeUserId, settingsRef.current || undefined);
+          if (!localBundle) {
               setSyncStatus('idle');
               return false;
           }
-          const res = await syncService.pushBundle(bundle);
-          setSyncBackend(res.target);
-          if (res.ok) {
-              localStorage.setItem(`mindflow_sync_ts_${user.id}`, String(bundle.updatedAt));
-              setLastSyncedAt(bundle.updatedAt);
+
+          const applyPulledBundle = (bundleToImport: typeof localBundle) => {
+              const imported = dbService.importUserBundle(bundleToImport);
+              const ts = bundleToImport.updatedAt || Date.now();
+              localStorage.setItem(`mindflow_sync_ts_${imported.id}`, String(ts));
+              localStorage.setItem(`mindflow_local_edit_${imported.id}`, String(ts));
+              if (imported.id !== activeUserId) {
+                  userIdRef.current = imported.id;
+                  applySyncedUser(imported);
+              }
+              reloadLocalStateForUser(imported.id);
+              setLastSyncedAt(ts);
               setSyncStatus('synced');
+          };
+
+          const pushLocal = async (bundleToPush: typeof localBundle): Promise<boolean> => {
+              const res = await syncService.pushBundle(bundleToPush);
+              setSyncBackend(res.target);
+              if (res.serverOutdated) setSyncServerOutdated(true);
+              if (res.ok) {
+                  const ts = bundleToPush.updatedAt || Date.now();
+                  localStorage.setItem(`mindflow_sync_ts_${bundleToPush.user.id}`, String(ts));
+                  localStorage.setItem(`mindflow_local_edit_${bundleToPush.user.id}`, String(ts));
+                  setLastSyncedAt(ts);
+                  setSyncStatus('synced');
+                  return true;
+              }
+              setSyncStatus('error');
+              return false;
+          };
+
+          // Case A: Account doesn't exist on server yet -> push immediately!
+          if (!remoteRes.found || !remoteRes.authorized || !remoteRes.bundle) {
+              return await pushLocal(localBundle);
+          }
+
+          const remote = remoteRes.bundle;
+          const localCount = countBundleItems(localBundle);
+          const remoteCount = countBundleItems(remote);
+
+          // Case B: First sync ever on this device (localTs === 0)
+          if (localTs === 0) {
+              if (localCount === 0 && remoteCount > 0) {
+                  applyPulledBundle(remote);
+                  return true;
+              }
+              if (localCount > 0 && remoteCount === 0) {
+                  return await pushLocal(localBundle);
+              }
+              if (localCount > 0 && remoteCount > 0) {
+                  const merged = mergeUserBundles(localBundle, remote);
+                  applyPulledBundle(merged);
+                  return await pushLocal(merged);
+              }
+              if ((remote.updatedAt || 0) > (localBundle.updatedAt || 0)) {
+                  applyPulledBundle(remote);
+                  return true;
+              }
+              return await pushLocal(localBundle);
+          }
+
+          // Case C: Ongoing sync (localTs > 0)
+          const hasRemoteChanges = (remote.updatedAt || 0) > localTs;
+
+          if (hasRemoteChanges && hasLocalUnsyncedEdits) {
+              const merged = mergeUserBundles(localBundle, remote);
+              applyPulledBundle(merged);
+              return await pushLocal(merged);
+          }
+
+          if (hasRemoteChanges) {
+              applyPulledBundle(remote);
               return true;
           }
-          setSyncStatus('error');
-          return false;
+
+          if (hasLocalUnsyncedEdits || mode === 'full') {
+              return await pushLocal(localBundle);
+          }
+
+          setSyncStatus('synced');
+          return true;
       } catch {
           setSyncStatus('error');
           return false;
+      } finally {
+          isSyncingRef.current = false;
       }
-  }, [user, reloadLocalStateForUser]);
+  }, [applySyncedUser, reloadLocalStateForUser]);
 
-  // Initial sync on login + debounced auto-push on local DB changes + auto-pull on window focus
-  useEffect(() => {
-      if (!user) return;
+  const syncNow = useCallback(() => performSync('full'), [performSync]);
 
-      // Immediately ensure Mac/Phone syncs on boot
-      syncNow();
+  const scheduleDebouncedPush = useCallback((targetUserId: string) => {
+      const editTs = Date.now();
+      try {
+          localStorage.setItem(`mindflow_local_edit_${targetUserId}`, String(editTs));
+      } catch {}
 
-      const unsubscribe = dbService.onChange(() => {
-          if (syncDebounceRef.current) clearTimeout(syncDebounceRef.current);
-          syncDebounceRef.current = setTimeout(async () => {
-              const bundle = dbService.exportUserBundle(user.id, settingsRef.current || undefined);
+      if (syncDebounceRef.current) clearTimeout(syncDebounceRef.current);
+      syncDebounceRef.current = setTimeout(async () => {
+          const activeId = userIdRef.current;
+          if (!activeId) return;
+          if (isSyncingRef.current) {
+              scheduleDebouncedPush(activeId);
+              return;
+          }
+          isSyncingRef.current = true;
+          try {
+              const bundle = dbService.exportUserBundle(activeId, settingsRef.current || undefined);
               if (!bundle) return;
               setSyncStatus('syncing');
               const res = await syncService.pushBundle(bundle);
               setSyncBackend(res.target);
+              if (res.serverOutdated) setSyncServerOutdated(true);
               if (res.ok) {
-                  localStorage.setItem(`mindflow_sync_ts_${user.id}`, String(bundle.updatedAt));
+                  localStorage.setItem(`mindflow_sync_ts_${activeId}`, String(bundle.updatedAt));
+                  localStorage.setItem(`mindflow_local_edit_${activeId}`, String(bundle.updatedAt));
                   setLastSyncedAt(bundle.updatedAt);
                   setSyncStatus('synced');
               } else {
                   setSyncStatus('error');
               }
-          }, 1200);
+          } finally {
+              isSyncingRef.current = false;
+          }
+      }, 900);
+  }, []);
+
+  // Initial sync on login + debounced auto-push on local DB changes + live 6s poll + focus/online pull
+  useEffect(() => {
+      const activeId = user?.id;
+      if (!activeId) return;
+      userIdRef.current = activeId;
+
+      // Immediately sync Mac/iPhone on boot
+      performSync('full');
+
+      const unsubscribe = dbService.onChange(() => {
+          if (userIdRef.current) {
+              scheduleDebouncedPush(userIdRef.current);
+          }
       });
+
+      const pollInterval = setInterval(() => {
+          if (document.visibilityState === 'visible') {
+              performSync('poll');
+          }
+      }, 6000);
 
       const handleFocusPull = () => {
           if (document.visibilityState === 'visible') {
-              syncNow();
+              performSync('poll');
           }
       };
 
       window.addEventListener('focus', handleFocusPull);
+      window.addEventListener('online', handleFocusPull);
       document.addEventListener('visibilitychange', handleFocusPull);
 
       return () => {
           unsubscribe();
+          clearInterval(pollInterval);
           if (syncDebounceRef.current) clearTimeout(syncDebounceRef.current);
           window.removeEventListener('focus', handleFocusPull);
+          window.removeEventListener('online', handleFocusPull);
           document.removeEventListener('visibilitychange', handleFocusPull);
       };
-  }, [user, syncNow]);
+  }, [user?.id, performSync, scheduleDebouncedPush]);
 
   // --- BROWSER TAB TITLE MINI-NOTIFICATION FOR GLOBAL TIMER ---
   useEffect(() => {
@@ -1007,7 +1148,11 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const updateSettings = useCallback((updates: Partial<AppSettings>) => {
       setSettings(prev => {
           const next = { ...prev, ...updates };
-          if (user) localStorage.setItem(`settings_${user.id}`, JSON.stringify(next));
+          settingsRef.current = next;
+          if (user) {
+              localStorage.setItem(`settings_${user.id}`, JSON.stringify(next));
+              scheduleDebouncedPush(user.id);
+          }
           // Keep idle timer synced with updated durations
           if (updates.focusDuration !== undefined || updates.shortBreakDuration !== undefined || updates.longBreakDuration !== undefined) {
               setTimer(curr => {
@@ -1022,7 +1167,7 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           }
           return next;
       });
-  }, [user]);
+  }, [user, scheduleDebouncedPush]);
 
   const importDatabase = (sql: string) => dbService.importFromSQL(sql);
   const compressDatabase = () => dbService.compressDatabase();
@@ -1480,13 +1625,13 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       activeSounds, isMixMode, setIsMixMode, soundVolume, setSoundVolume, soundLoading, soundError,
       soundTimerDuration, soundTimeLeft, setSoundTimerDuration,
       playSound, toggleSound, setLayerVolume, applySoundPreset, stopAudio,
-      syncStatus, syncBackend, lastSyncedAt, syncNow,
+      syncStatus, syncBackend, syncLanUrls, syncServerOutdated, lastSyncedAt, syncNow,
       getAllBadges, triggerEasterEgg, markBrainstormUsed,
       t
   }), [
       tasks, tests, projects, sessions, decks, isFocusSessionActive, stats, chatSessions, currentChatSessionId, currentChatHistory, settings, isSettingsOpen, drafts, 
       isSoundMenuOpen, currentSound, isSoundPlaying, activeSounds, isMixMode, soundVolume, soundLoading, soundError, soundTimerDuration, soundTimeLeft,
-      syncStatus, syncBackend, lastSyncedAt, syncNow,
+      syncStatus, syncBackend, syncLanUrls, syncServerOutdated, lastSyncedAt, syncNow,
       user, settings.language,
       addTasks, addTask, updateTaskTitle, updateTaskPriority, updateTaskDate, toggleTaskComplete, deleteTask, clearCompletedTasks, batchUpdateTasks, reorderTasks,
       addTests, addTest, updateTest, deleteTest,

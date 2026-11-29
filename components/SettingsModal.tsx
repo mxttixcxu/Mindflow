@@ -6,10 +6,10 @@ import { dbService } from '../services/DatabaseService';
 import { getCloudConfig, saveCloudConfig, syncService, SUPABASE_SETUP_SQL } from '../services/SyncService';
 import { playTimerChime } from '../utils/soundConfig';
 import { ACCENT_LIST, ACCENT_PALETTES } from '../utils/themeConfig';
-import { X, Moon, Sun, Timer, Minus, Plus, Check, Database, ChevronRight, User as UserIcon, Upload, Bell, Trash2, HardDrive, Zap, Volume2, Palette, Cloud, RefreshCw, Copy } from 'lucide-react';
+import { X, Moon, Sun, Timer, Minus, Plus, Check, Database, ChevronRight, User as UserIcon, Upload, Bell, Trash2, HardDrive, Zap, Volume2, Palette, Cloud, RefreshCw, Copy, Smartphone, AlertTriangle } from 'lucide-react';
 
 const SettingsModal = () => {
-  const { isSettingsOpen, setIsSettingsOpen, settings, updateSettings, t, importDatabase, compressDatabase, getStorageUsage, syncStatus, syncBackend, lastSyncedAt, syncNow } = useStudy();
+  const { isSettingsOpen, setIsSettingsOpen, settings, updateSettings, t, importDatabase, compressDatabase, getStorageUsage, syncStatus, syncBackend, syncLanUrls, syncServerOutdated, lastSyncedAt, syncNow } = useStudy();
   const { user, updateUserAvatar, updateUserName, updateUserStats } = useAuth();
   const { showToast, confirmDialog } = useUI(); 
   const [exportStatus, setExportStatus] = useState<'idle' | 'success'>('idle');
@@ -177,16 +177,16 @@ const SettingsModal = () => {
   ];
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm animate-fade-in p-4">
-      <div className="bg-[var(--bg-card)] w-full max-w-lg rounded-3xl border border-[var(--border)] shadow-2xl overflow-hidden transition-colors duration-300 max-h-[90vh] flex flex-col">
-        <div className="flex items-center justify-between p-6 border-b border-[var(--border)] shrink-0 bg-[var(--bg-main)]/50 backdrop-blur-md">
-          <h2 className="text-xl font-bold text-[var(--text-main)] tracking-wide">{t('settings.title')}</h2>
+    <div onClick={() => setIsSettingsOpen(false)} className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm animate-fade-in p-0 sm:p-4">
+      <div onClick={(e) => e.stopPropagation()} className="bg-[var(--bg-card)] w-full max-w-lg rounded-t-3xl sm:rounded-3xl border-t sm:border border-[var(--border)] shadow-2xl overflow-hidden transition-colors duration-300 max-h-[90dvh] flex flex-col">
+        <div className="flex items-center justify-between px-5 py-4 sm:p-6 border-b border-[var(--border)] shrink-0 bg-[var(--bg-main)]/50 backdrop-blur-md">
+          <h2 className="text-lg sm:text-xl font-bold text-[var(--text-main)] tracking-wide">{t('settings.title')}</h2>
           <button onClick={() => setIsSettingsOpen(false)} className="text-[var(--text-muted)] hover:text-[var(--text-main)] transition-colors bg-[var(--bg-input)] p-2 rounded-full">
             <X size={20} />
           </button>
         </div>
 
-        <div className="p-6 overflow-y-auto custom-scrollbar space-y-6">
+        <div className="p-4 sm:p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] overflow-y-auto custom-scrollbar space-y-5 sm:space-y-6">
           
           {/* Storage Indicator */}
           <div className="bg-[var(--bg-input)] p-4 rounded-2xl border border-[var(--border)]">
@@ -368,6 +368,43 @@ const SettingsModal = () => {
                  </span>
                )}
              </p>
+
+             {syncServerOutdated && (
+               <div className="flex items-start gap-2 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-400 text-[11px] leading-snug">
+                 <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+                 <span>
+                   {settings.language === 'it'
+                     ? 'Il server sul Mac sta eseguendo una versione precedente. Riavvia MindFlow (mindflow.sh o npm run dev) per attivare la sincronizzazione Mac ↔ iPhone.'
+                     : 'The Mac server is running an older version. Restart MindFlow (mindflow.sh or npm run dev) to enable Mac ↔ iPhone sync.'}
+                 </span>
+               </div>
+             )}
+
+             {syncLanUrls.length > 0 && (
+               <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border)]">
+                 <div className="flex items-center gap-2 min-w-0">
+                   <Smartphone size={14} className="text-violet-500 shrink-0" />
+                   <div className="min-w-0">
+                     <span className="block text-[10px] uppercase tracking-wider font-bold text-[var(--text-muted)]">
+                       {settings.language === 'it' ? 'Indirizzo iPhone / Telefono (stesso Wi-Fi)' : 'Phone URL (same Wi-Fi)'}
+                     </span>
+                     <span className="block text-xs font-mono text-[var(--text-main)] truncate">{syncLanUrls[0]}</span>
+                   </div>
+                 </div>
+                 <button
+                   type="button"
+                   onClick={() => {
+                     navigator.clipboard?.writeText(syncLanUrls[0]).then(() => {
+                       showToast(settings.language === 'it' ? 'Link Wi-Fi copiato!' : 'Wi-Fi URL copied!', 'success');
+                     }).catch(() => {});
+                   }}
+                   className="p-1.5 rounded-lg bg-[var(--bg-input)] hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-main)] transition-colors shrink-0"
+                   title={t('chat.copy')}
+                 >
+                   <Copy size={13} />
+                 </button>
+               </div>
+             )}
 
              <div className="flex gap-2">
                <button

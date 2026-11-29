@@ -192,21 +192,162 @@ async function supabasePush(cfg: SupabaseCloudConfig, bundle: UserSyncBundle): P
   }
 }
 
-class SyncService {
-  public async getServerSyncBackend(): Promise<'supabase' | 'local-server' | 'offline'> {
-    const cfg = getCloudConfig();
-    if (cfg.enabled) return 'supabase';
-    try {
-      const res = await fetch('/api/sync/status', { cache: 'no-store' });
-      if (!res.ok) return 'offline';
-      const data = await res.json();
-      return data.backend === 'supabase' ? 'supabase' : 'local-server';
-    } catch {
-      return 'offline';
+export interface ServerSyncInfo {
+  backend: 'supabase' | 'local-server' | 'offline';
+  serverOutdated: boolean;
+  lanUrls: string[];
+  syncedAccounts: number;
+}
+
+export interface RemoteAuthResult {
+  found: boolean;
+  authorized: boolean;
+  unchanged?: boolean;
+  updatedAt?: number;
+  bundle?: UserSyncBundle;
+  serverOutdated?: boolean;
+}
+
+export function countBundleItems(bundle: UserSyncBundle | null | undefined): number {
+  if (!bundle) return 0;
+  return (
+    (bundle.tasks?.length || 0) +
+    (bundle.tests?.length || 0) +
+    (bundle.projects?.length || 0) +
+    (bundle.sessions?.length || 0) +
+    (bundle.flashcard_decks?.length || 0) +
+    (bundle.chat_sessions?.length || 0) +
+    (bundle.chat_history?.length || 0)
+  );
+}
+
+function mergeById<T extends { id: string }>(newer: T[], older: T[]): T[] {
+  const map = new Map<string, T>();
+  for (const item of older || []) {
+    if (item && item.id) map.set(item.id, item);
+  }
+  for (const item of newer || []) {
+    if (item && item.id) map.set(item.id, item);
+  }
+  return Array.from(map.values());
+}
+
+export function mergeUserBundles(local: UserSyncBundle, remote: UserSyncBundle): UserSyncBundle {
+  const localIsNewer = (local.updatedAt || 0) >= (remote.updatedAt || 0);
+  const primary = localIsNewer ? local : remote;
+  const secondary = localIsNewer ? remote : local;
+
+  // Prefer remote's canonical user ID if remote has items or was created earlier
+  const preferRemoteUser =
+    countBundleItems(remote) > countBundleItems(local) ||
+    (countBundleItems(remote) > 0 && (remote.user.created_at || '') <= (local.user.created_at || ''));
+  const baseUser = preferRemoteUser ? remote.user : local.user;
+
+  let mergedBadges: any[] = [];
+  try {
+    const b1 = JSON.parse(secondary.user.badges || '[]');
+    const b2 = JSON.parse(primary.user.badges || '[]');
+    const badgeMap = new Map<string, any>();
+    for (const b of [...(Array.isArray(b1) ? b1 : []), ...(Array.isArray(b2) ? b2 : [])]) {
+      if (b && b.id) badgeMap.set(b.id, b);
+    }
+    mergedBadges = Array.from(badgeMap.values());
+  } catch {
+    mergedBadges = [];
+  }
+
+  const mergedUser: SyncUserRecord = {
+    ...baseUser,
+    name: primary.user.name || secondary.user.name || baseUser.name,
+    avatar: primary.user.avatar || secondary.user.avatar || baseUser.avatar,
+    xp: Math.max(Number(local.user.xp) || 0, Number(remote.user.xp) || 0),
+    level: Math.max(Number(local.user.level) || 1, Number(remote.user.level) || 1),
+    badges: JSON.stringify(mergedBadges),
+  };
+
+  // Merge decks keeping the more recently updated version of each deck
+  const deckMap = new Map<string, FlashcardDeck>();
+  for (const d of [...(secondary.flashcard_decks || []), ...(primary.flashcard_decks || [])]) {
+    if (!d || !d.id) continue;
+    const prev = deckMap.get(d.id);
+    if (!prev || (d.updatedAt || 0) >= (prev.updatedAt || 0)) {
+      deckMap.set(d.id, d);
     }
   }
 
-  public async remoteAuth(email: string, password: string): Promise<{ found: boolean; authorized: boolean; bundle?: UserSyncBundle }> {
+  // Merge chat history deduplicating by id or (sessionId, timestamp, role)
+  const chatMap = new Map<string, ChatMessage & { id?: string; session_id?: string }>();
+  for (const m of [...(secondary.chat_history || []), ...(primary.chat_history || [])]) {
+    if (!m) continue;
+    const key = m.id || `${m.sessionId || m.session_id || ''}:${m.timestamp}:${m.role}`;
+    chatMap.set(key, m);
+  }
+  const mergedChatHistory = Array.from(chatMap.values()).sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+
+  const mergedChatSessions = mergeById(primary.chat_sessions || [], secondary.chat_sessions || []).sort(
+    (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
+  );
+
+  return {
+    email: mergedUser.email.trim().toLowerCase(),
+    passwordHash: sha256Hex(`${mergedUser.email.trim().toLowerCase()}:${mergedUser.password}`),
+    updatedAt: Math.max(local.updatedAt || 0, remote.updatedAt || 0, Date.now()),
+    user: mergedUser,
+    tasks: mergeById(primary.tasks || [], secondary.tasks || []),
+    tests: mergeById(primary.tests || [], secondary.tests || []),
+    projects: mergeById(primary.projects || [], secondary.projects || []),
+    sessions: mergeById(primary.sessions || [], secondary.sessions || []),
+    flashcard_decks: Array.from(deckMap.values()),
+    chat_sessions: mergedChatSessions,
+    chat_history: mergedChatHistory,
+    settings: { ...(secondary.settings || {}), ...(primary.settings || {}) },
+  };
+}
+
+class SyncService {
+  public async getServerSyncInfo(): Promise<ServerSyncInfo> {
+    const cfg = getCloudConfig();
+    try {
+      const res = await fetch('/api/sync/status', { cache: 'no-store' });
+      if (res.status === 404) {
+        return {
+          backend: cfg.enabled ? 'supabase' : 'offline',
+          serverOutdated: true,
+          lanUrls: [],
+          syncedAccounts: 0,
+        };
+      }
+      if (!res.ok) {
+        return {
+          backend: cfg.enabled ? 'supabase' : 'offline',
+          serverOutdated: false,
+          lanUrls: [],
+          syncedAccounts: 0,
+        };
+      }
+      const data = await res.json();
+      return {
+        backend: cfg.enabled ? 'supabase' : data.backend === 'supabase' ? 'supabase' : 'local-server',
+        serverOutdated: false,
+        lanUrls: Array.isArray(data.lanUrls) ? data.lanUrls : [],
+        syncedAccounts: Number(data.syncedAccounts) || 0,
+      };
+    } catch {
+      return {
+        backend: cfg.enabled ? 'supabase' : 'offline',
+        serverOutdated: false,
+        lanUrls: [],
+        syncedAccounts: 0,
+      };
+    }
+  }
+
+  public async getServerSyncBackend(): Promise<'supabase' | 'local-server' | 'offline'> {
+    const info = await this.getServerSyncInfo();
+    return info.backend;
+  }
+
+  public async remoteAuth(email: string, password: string, sinceUpdatedAt?: number): Promise<RemoteAuthResult> {
     const normalizedEmail = email.trim().toLowerCase();
     const passwordHash = sha256Hex(`${normalizedEmail}:${password}`);
 
@@ -214,16 +355,31 @@ class SyncService {
     const cfg = getCloudConfig();
     if (cfg.enabled) {
       const cloudRes = await supabasePull(cfg, normalizedEmail, passwordHash);
-      if (cloudRes && cloudRes.found) return cloudRes;
+      if (cloudRes && cloudRes.found) {
+        const remoteTs = Number(cloudRes.bundle?.updatedAt || 0);
+        if (sinceUpdatedAt && remoteTs > 0 && remoteTs <= sinceUpdatedAt) {
+          return { found: true, authorized: cloudRes.authorized, unchanged: true, updatedAt: remoteTs };
+        }
+        return { ...cloudRes, unchanged: false, updatedAt: remoteTs };
+      }
     }
 
-    // 2. Fallback / primary: MindFlow Express server (/api/sync/auth)
+    // 2. Primary / Fallback: MindFlow Express server (/api/sync/auth)
     try {
       const res = await fetch('/api/sync/auth', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: normalizedEmail, passwordHash, rawPassword: password }),
+        cache: 'no-store',
+        body: JSON.stringify({
+          email: normalizedEmail,
+          passwordHash,
+          rawPassword: password,
+          ...(typeof sinceUpdatedAt === 'number' && sinceUpdatedAt > 0 ? { sinceUpdatedAt } : {}),
+        }),
       });
+      if (res.status === 404) {
+        return { found: false, authorized: false, serverOutdated: true };
+      }
       if (res.status === 401) {
         return { found: true, authorized: false };
       }
@@ -232,6 +388,8 @@ class SyncService {
       return {
         found: Boolean(data.found),
         authorized: Boolean(data.authorized),
+        unchanged: Boolean(data.unchanged),
+        updatedAt: Number(data.updatedAt || data.bundle?.updatedAt || 0),
         bundle: data.bundle,
       };
     } catch {
@@ -239,7 +397,7 @@ class SyncService {
     }
   }
 
-  public async pushBundle(bundle: UserSyncBundle): Promise<{ ok: boolean; target: 'supabase' | 'local-server' | 'offline' }> {
+  public async pushBundle(bundle: UserSyncBundle): Promise<{ ok: boolean; target: 'supabase' | 'local-server' | 'offline'; serverOutdated?: boolean }> {
     const normalized: UserSyncBundle = {
       ...bundle,
       email: bundle.email.trim().toLowerCase(),
@@ -247,18 +405,22 @@ class SyncService {
     };
 
     let serverOk = false;
+    let serverOutdated = false;
     let serverBackend: 'supabase' | 'local-server' = 'local-server';
     try {
       const res = await fetch('/api/sync/push', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
         body: JSON.stringify({
           email: normalized.email,
           passwordHash: normalized.passwordHash,
           bundle: normalized,
         }),
       });
-      if (res.ok) {
+      if (res.status === 404) {
+        serverOutdated = true;
+      } else if (res.ok) {
         serverOk = true;
         const data = await res.json().catch(() => ({}));
         if (data.backend === 'supabase') serverBackend = 'supabase';
@@ -275,7 +437,7 @@ class SyncService {
 
     if (cloudOk) return { ok: true, target: 'supabase' };
     if (serverOk) return { ok: true, target: serverBackend };
-    return { ok: false, target: 'offline' };
+    return { ok: false, target: 'offline', serverOutdated };
   }
 
   public async pullBundle(email: string, password: string): Promise<UserSyncBundle | null> {

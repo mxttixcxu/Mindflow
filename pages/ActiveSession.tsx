@@ -419,7 +419,7 @@ const ActiveSession = () => {
   const themeColor = isFocus ? (isLight ? accentPal.primary : accentPal.light) : (isLight ? '#10b981' : '#34d399'); 
   const glowColor = isFocus ? accentPal.glow : 'rgba(16, 185, 129, 0.5)';
   const solidColor = isFocus ? accentPal.primary : '#10b981';
-  const timerTextColor = isFocus ? (isZenMode ? (isLight ? 'text-violet-900' : 'text-white') : (isLight ? 'text-violet-900' : 'text-white')) : (isZenMode ? (isLight ? 'text-emerald-900' : 'text-white') : (isLight ? 'text-emerald-900' : 'text-emerald-50'));
+  const timerTextColor = isFocus ? (isLight ? 'text-violet-900' : 'text-white') : (isLight ? 'text-emerald-900' : 'text-emerald-50');
 
   const getOutcomeLabel = () => {
       if (preForm.method === 'Feynman') return 'Explain the concept simply (Feynman):';
@@ -463,13 +463,13 @@ const ActiveSession = () => {
 
   if (step === 'pre') {
     return (
-      <div className="flex flex-col items-center justify-center min-h-screen bg-[var(--bg-main)] text-[var(--text-main)] p-6 animate-fade-in transition-colors">
-        <div className="bg-[var(--bg-card)] p-8 rounded-2xl border border-[var(--border)] shadow-2xl max-w-xl w-full relative">
+      <div className="flex flex-col items-center justify-center min-h-[100dvh] bg-[var(--bg-main)] text-[var(--text-main)] px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:p-6 animate-fade-in transition-colors">
+        <div className="bg-[var(--bg-card)] p-5 sm:p-8 rounded-2xl border border-[var(--border)] shadow-2xl max-w-xl w-full relative">
           <button onClick={handleExit} className="absolute top-4 right-4 p-2 text-[var(--text-muted)] hover:text-[var(--text-main)] transition-colors rounded-full hover:bg-[var(--bg-input)]"><X size={20} /></button>
-          <h2 className="text-xl font-bold mb-6 flex items-center gap-2 text-[var(--text-main)]"><BrainCircuit className="text-violet-500" /> Process Mapping</h2>
+          <h2 className="text-lg sm:text-xl font-bold mb-5 sm:mb-6 flex items-center gap-2 text-[var(--text-main)] pr-8"><BrainCircuit className="text-violet-500 shrink-0" /> Process Mapping</h2>
           
-          <div className="space-y-6">
-            <div className="grid grid-cols-2 gap-4">
+          <div className="space-y-5 sm:space-y-6">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
                 <div>
                     <label className="block text-[10px] uppercase tracking-wider text-[var(--text-muted)] mb-2 font-bold">{t('activeSession.context')}</label>
                     <input value={preForm.when} onChange={(e) => setPreForm({...preForm, when: e.target.value})} className="w-full p-3 bg-[var(--bg-input)] border border-[var(--border)] rounded-xl text-[var(--text-main)] font-mono text-sm focus:border-violet-500 focus:outline-none transition-colors" />
@@ -548,8 +548,8 @@ const ActiveSession = () => {
   // --- PRIMING PHASE (Now universal for all methods) ---
   if (step === 'priming') {
       return (
-        <div className="flex flex-col items-center justify-center min-h-screen bg-[var(--bg-main)] text-[var(--text-main)] p-6 animate-fade-in transition-colors">
-            <div className="bg-[var(--bg-card)] p-8 rounded-2xl border border-[var(--border)] shadow-2xl max-w-xl w-full relative">
+        <div className="flex flex-col items-center justify-center min-h-[100dvh] bg-[var(--bg-main)] text-[var(--text-main)] px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:p-6 animate-fade-in transition-colors">
+            <div className="bg-[var(--bg-card)] p-5 sm:p-8 rounded-2xl border border-[var(--border)] shadow-2xl max-w-xl w-full relative">
                 <button onClick={handleExit} className="absolute top-4 right-4 p-2 text-[var(--text-muted)] hover:text-[var(--text-main)] transition-colors rounded-full hover:bg-[var(--bg-input)]"><X size={20} /></button>
                 <div className="flex items-center justify-between gap-2 mb-4 pr-8">
                   <h2 className="text-xl font-bold flex items-center gap-2 text-[var(--text-main)]"><FileQuestion className="text-blue-500" /> {getPrimingTitle()}</h2>
@@ -573,8 +573,8 @@ const ActiveSession = () => {
 
   if (step === 'post') {
     return (
-      <div className="flex flex-col items-center justify-center min-h-screen bg-[var(--bg-main)] text-[var(--text-main)] p-6 animate-fade-in transition-colors">
-         <div className="bg-[var(--bg-card)] p-8 rounded-2xl border border-[var(--border)] shadow-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto custom-scrollbar">
+      <div className="flex flex-col items-center justify-center min-h-[100dvh] bg-[var(--bg-main)] text-[var(--text-main)] px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:p-6 animate-fade-in transition-colors">
+         <div className="bg-[var(--bg-card)] p-5 sm:p-8 rounded-2xl border border-[var(--border)] shadow-2xl max-w-lg w-full max-h-[88dvh] overflow-y-auto custom-scrollbar">
           <h2 className="text-xl font-bold mb-6 text-[var(--text-main)] flex items-center gap-2"><TrendingUp size={20} className="text-emerald-500" /> {t('activeSession.retrospective')}</h2>
           
           {distractions.length > 0 && (
@@ -628,8 +628,10 @@ const ActiveSession = () => {
     );
   }
 
-  // --- ZEN MODE / TIMER RENDER ---
-  const containerClass = isZenMode ? `fixed inset-0 z-50 flex flex-col items-center justify-center ${isLight ? 'bg-white text-gray-900' : 'bg-black text-white'}` : "flex flex-col items-center justify-center h-screen bg-[var(--bg-main)] text-[var(--text-main)] transition-colors relative overflow-hidden";
+  // --- ZEN MODE / TIMER RENDER (identical MindFlow styling in both windowed and fullscreen) ---
+  const containerClass = `${
+    isZenMode ? 'fixed inset-0 z-50' : 'min-h-[100dvh] relative'
+  } flex flex-col items-center justify-center px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] bg-[var(--bg-main)] text-[var(--text-main)] transition-colors overflow-hidden`;
 
   // Neon Effect Calculation
   const neonShadow = isFocus 
@@ -638,31 +640,41 @@ const ActiveSession = () => {
 
   return (
     <div className={containerClass}>
-      {!isZenMode && <div className={`absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[800px] h-[800px] rounded-full blur-[150px] pointer-events-none transition-colors duration-1000 ${isLight ? 'opacity-30 mix-blend-multiply' : 'opacity-10 mix-blend-screen'}`} style={{ backgroundColor: isFocus ? accentPal.primary : '#10b981' }}></div>}
+      <div
+        className="absolute inset-0 pointer-events-none transition-opacity duration-700"
+        style={{
+          background: `radial-gradient(circle at 50% 45%, ${isFocus ? accentPal.primary : '#10b981'}${isLight ? '26' : '1a'} 0%, transparent 62%)`,
+        }}
+      />
 
-      <div className="mb-8 text-center relative z-10 animate-slide-up">
-        <h2 className={`text-3xl md:text-4xl font-bold mb-3 tracking-tight font-sans ${isZenMode ? 'text-inherit' : 'bg-clip-text text-transparent bg-gradient-to-br from-[var(--text-main)] to-[var(--text-muted)]'}`}>{sessionData.title}</h2>
-        <div className={`inline-block px-4 py-1.5 rounded-full text-xs font-bold border flex items-center gap-2 mx-auto uppercase tracking-widest transition-all duration-500 ${isZenMode ? (isLight ? 'bg-gray-100 border-gray-200 text-gray-500' : 'bg-gray-900 border-gray-800 text-gray-500') : isFocus ? 'bg-violet-500/10 text-violet-500 border-violet-500/30' : 'bg-emerald-500/10 text-emerald-500 border-emerald-500/30'}`}>
+      <div className="mb-5 sm:mb-8 text-center relative z-10 animate-slide-up max-w-full px-2">
+        <h2 className="text-2xl sm:text-3xl md:text-4xl font-bold mb-2 sm:mb-3 tracking-tight font-sans break-words bg-clip-text text-transparent bg-gradient-to-br from-[var(--text-main)] to-[var(--text-muted)]">{sessionData.title}</h2>
+        <div className={`inline-flex px-3 sm:px-4 py-1 sm:py-1.5 rounded-full text-[11px] sm:text-xs font-bold border items-center gap-2 mx-auto uppercase tracking-widest transition-colors duration-500 ${isFocus ? 'bg-violet-500/10 text-violet-500 border-violet-500/30' : 'bg-emerald-500/10 text-emerald-500 border-emerald-500/30'}`}>
              {preForm.method === 'Pomodoro' ? <>{t('activeSession.cycle')} {pomodoroConfig.currentCycle}/{pomodoroConfig.cycles} • {isFocus ? t('activeSession.focus') : t('activeSession.break')}</> : t('activeSession.deepFocus')}
         </div>
       </div>
 
-      <div className="relative mb-8 z-10 group cursor-default">
-        {!isZenMode && <div className={`absolute inset-0 rounded-full blur-3xl opacity-20 transition-colors duration-700`} style={{ backgroundColor: themeColor }}></div>}
-        <svg className="w-96 h-96 drop-shadow-2xl" viewBox="0 0 36 36">
+      <div className="relative mb-6 sm:mb-8 z-10 group cursor-default">
+        <div
+          className="absolute -inset-6 rounded-full pointer-events-none"
+          style={{
+            background: `radial-gradient(circle, ${themeColor}28 0%, transparent 70%)`,
+          }}
+        />
+        <svg className="w-64 h-64 sm:w-80 sm:h-80 md:w-96 md:h-96 drop-shadow-2xl" viewBox="0 0 36 36">
             {/* Background Ring */}
-            <circle cx="18" cy="18" r="16" fill="none" stroke={isZenMode ? (isLight ? '#f3f4f6' : '#111') : isLight ? 'rgba(0,0,0,0.05)' : 'rgba(255,255,255,0.05)'} strokeWidth="1" strokeLinecap="round" />
+            <circle cx="18" cy="18" r="16" fill="none" stroke={isLight ? 'rgba(0,0,0,0.06)' : 'rgba(255,255,255,0.06)'} strokeWidth="1" strokeLinecap="round" />
             
             {/* Progress Ring with Neon Drop Shadow */}
             <circle 
                 cx="18" cy="18" r="16" fill="none" 
-                stroke={isZenMode ? (isFocus ? '#4c1d95' : '#064e3b') : `url(#gradient-${isFocus ? 'violet' : 'emerald'})`} 
+                stroke={`url(#gradient-${isFocus ? 'violet' : 'emerald'})`} 
                 strokeWidth="1" 
                 strokeLinecap="round" 
                 strokeDasharray={`${progressPercent * ringCircumference}, ${ringCircumference}`} 
                 transform="rotate(-90 18 18)" 
                 className="transition-all duration-300 ease-linear"
-                style={{ filter: !isZenMode ? neonShadow : 'none' }}
+                style={{ filter: neonShadow }}
             />
             
             {/* The Dot: Rotates with progress */}
@@ -681,31 +693,27 @@ const ActiveSession = () => {
             </defs>
         </svg>
         <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-            <div className={`text-7xl font-mono font-bold tracking-wider tabular-nums transition-colors duration-500 ${timerTextColor}`} style={!isZenMode ? { textShadow: `0 0 20px ${glowColor}` } : {}}>{formatTime(timeLeft)}</div>
-            <div className={`text-sm uppercase tracking-[0.2em] mt-3 font-bold opacity-60 ${isZenMode ? (isLight ? 'text-gray-400' : 'text-gray-600') : isLight ? 'text-gray-500' : 'text-gray-400'} ${isActive ? 'animate-pulse' : ''}`}>{isActive ? t('activeSession.running') : t('activeSession.paused')}</div>
+            <div className={`text-5xl sm:text-6xl md:text-7xl font-mono font-bold tracking-wider tabular-nums transition-colors duration-500 ${timerTextColor}`} style={{ textShadow: `0 0 20px ${glowColor}` }}>{formatTime(timeLeft)}</div>
+            <div className={`text-xs sm:text-sm uppercase tracking-[0.2em] mt-2 sm:mt-3 font-bold opacity-60 ${isLight ? 'text-gray-500' : 'text-gray-400'} ${isActive ? 'animate-pulse' : ''}`}>{isActive ? t('activeSession.running') : t('activeSession.paused')}</div>
         </div>
       </div>
 
       <div className="w-full max-w-md mb-8 z-20 px-4">
           <form onSubmit={handleDistractionSubmit} className="relative group">
-              <input value={distractionInput} onChange={(e) => setDistractionInput(e.target.value)} placeholder={t('activeSession.parkingPlaceholder')} className={`w-full bg-transparent border-b ${isZenMode ? (isLight ? 'border-gray-300 text-gray-700 placeholder:text-gray-400 focus:border-gray-500' : 'border-gray-800 text-gray-400 focus:border-gray-500') : 'border-[var(--border)] text-[var(--text-main)] focus:border-violet-500'} py-2 px-1 text-sm outline-none transition-colors text-center placeholder:opacity-40`} />
+              <input value={distractionInput} onChange={(e) => setDistractionInput(e.target.value)} placeholder={t('activeSession.parkingPlaceholder')} className="w-full bg-transparent border-b border-[var(--border)] text-[var(--text-main)] focus:border-violet-500 py-2 px-1 text-sm outline-none transition-colors text-center placeholder:opacity-40" />
               <div className="absolute right-0 top-2 opacity-0 group-focus-within:opacity-50 transition-opacity"><ParkingSquare size={16} /></div>
           </form>
           {distractions.length > 0 && <div className="text-center mt-2 text-[10px] opacity-40 font-mono">{distractions.length} {t('activeSession.distractionsParked')}</div>}
       </div>
 
-      <div className="flex items-center gap-4 sm:gap-6 z-10">
-        <button onClick={handleStopToPost} className={`group w-14 h-14 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center transition-all hover:scale-105 shadow-lg ${isZenMode ? (isLight ? 'bg-gray-100 border border-gray-200 text-gray-600 hover:text-red-500' : 'bg-gray-900 border border-gray-800 text-gray-500 hover:text-red-500') : 'bg-[var(--bg-card)] text-rose-500 border border-[var(--border)] hover:bg-rose-500/10'}`} title="Stop Session"><Square size={22} fill="currentColor" /></button>
+      <div className="flex items-center gap-4 sm:gap-6 z-10 isolate">
+        <button onClick={handleStopToPost} className="group w-14 h-14 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center transition-[transform,background-color,color] duration-200 hover:scale-105 active:scale-95 shadow-lg bg-[var(--bg-card)] text-rose-500 border border-[var(--border)] hover:bg-rose-500/10" title="Stop Session"><Square size={22} fill="currentColor" /></button>
 
         <button
           onClick={() => setIsSoundMenuOpen(!isSoundMenuOpen)}
-          className={`group w-14 h-14 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center transition-all hover:scale-105 shadow-lg border ${
+          className={`group w-14 h-14 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center transition-[transform,background-color,color] duration-200 hover:scale-105 active:scale-95 shadow-lg border ${
             isSoundPlaying || isSoundMenuOpen
               ? ''
-              : isZenMode
-              ? isLight
-                ? 'bg-gray-100 border-gray-200 text-gray-600 hover:text-black'
-                : 'bg-gray-900 border-gray-800 text-gray-500 hover:text-white'
               : 'bg-[var(--bg-card)] text-[var(--text-main)] border-[var(--border)] hover:bg-[var(--bg-hover)]'
           }`}
           style={
@@ -722,20 +730,20 @@ const ActiveSession = () => {
           {isSoundPlaying ? <Volume2 size={22} className="animate-pulse" /> : <VolumeX size={22} />}
         </button>
         
-        <button onClick={isActive ? pauseTimer : startTimer} className={`w-20 h-20 sm:w-24 sm:h-24 rounded-3xl flex items-center justify-center hover:opacity-90 transition-all shadow-2xl hover:scale-105 hover:-translate-y-1 ${isFocus ? 'bg-gradient-to-br from-violet-600 to-indigo-600 text-white shadow-violet-900/40' : 'bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-emerald-900/40'}`} title="Space">
+        <button onClick={isActive ? pauseTimer : startTimer} className={`w-20 h-20 sm:w-24 sm:h-24 rounded-3xl flex items-center justify-center hover:opacity-95 transition-[transform,opacity] duration-200 shadow-2xl hover:scale-105 active:scale-95 ${isFocus ? 'bg-gradient-to-br from-violet-600 to-indigo-600 text-white shadow-violet-900/35' : 'bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-emerald-900/35'}`} title="Play / Pause (Space)">
           {isActive ? <Pause size={36} fill="currentColor" /> : <Play size={36} fill="currentColor" className="ml-1" />}
         </button>
 
         {preForm.method === 'Pomodoro' && (
-            <button onClick={handleSkip} className={`group w-14 h-14 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center transition-all hover:scale-105 shadow-lg ${isZenMode ? (isLight ? 'bg-gray-100 border border-gray-200 text-gray-600 hover:text-violet-500' : 'bg-gray-900 border border-gray-800 text-gray-500 hover:text-violet-500') : 'bg-[var(--bg-card)] text-[var(--text-main)] border border-[var(--border)] hover:bg-[var(--bg-hover)]'}`} title="Skip Phase">
+            <button onClick={handleSkip} className="group w-14 h-14 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center transition-[transform,background-color,color] duration-200 hover:scale-105 active:scale-95 shadow-lg bg-[var(--bg-card)] text-[var(--text-main)] border border-[var(--border)] hover:bg-[var(--bg-hover)]" title="Skip Phase">
                 <SkipForward size={22} />
             </button>
         )}
 
-        <button onClick={toggleZenMode} className={`group w-14 h-14 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center transition-all hover:scale-105 shadow-lg ${isZenMode ? (isLight ? 'bg-gray-100 border border-gray-200 text-gray-600 hover:text-black' : 'bg-gray-900 border border-gray-800 text-gray-500 hover:text-white') : 'bg-[var(--bg-card)] text-[var(--text-main)] border border-[var(--border)] hover:bg-[var(--bg-hover)]'}`} title={isZenMode ? "Exit Zen Mode" : "Enter Zen Mode"}>{isZenMode ? <Minimize size={22} /> : <Maximize size={22} />}</button>
+        <button onClick={toggleZenMode} className="group w-14 h-14 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center transition-[transform,background-color,color] duration-200 hover:scale-105 active:scale-95 shadow-lg bg-[var(--bg-card)] text-[var(--text-main)] border border-[var(--border)] hover:bg-[var(--bg-hover)]" title={isZenMode ? "Exit Zen Mode" : "Enter Zen Mode"}>{isZenMode ? <Minimize size={22} /> : <Maximize size={22} />}</button>
       </div>
       
-      {isZenMode && <div className={`absolute top-4 right-4 text-xs font-mono animate-pulse ${isLight ? 'text-gray-400' : 'text-gray-700'}`}>{t('activeSession.zenActive')}</div>}
+      {isZenMode && <div className="absolute top-[max(1rem,env(safe-area-inset-top))] right-4 text-xs font-mono text-[var(--text-muted)] opacity-60">{t('activeSession.zenActive')}</div>}
     </div>
   );
 };

@@ -561,14 +561,14 @@ const TestsProjects = () => {
   };
 
   return (
-    <div className="p-8 max-w-[1600px] mx-auto min-h-screen animate-fade-in pb-24">
+    <div className="px-4 pt-3 pb-10 sm:p-6 md:p-8 max-w-[1600px] mx-auto min-h-[calc(100dvh-5rem)] md:min-h-screen animate-fade-in">
       <PageHeader 
         title={t('projects.title')}
         icon={Layers}
         subtitle={t('projects.subtitle')}
       />
 
-      <div className="grid xl:grid-cols-12 gap-8 mb-12">
+      <div className="grid xl:grid-cols-12 gap-6 sm:gap-8 mb-8 sm:mb-12">
         {/* LEFT COLUMN: TESTS */}
         <section className="xl:col-span-4 flex flex-col gap-6">
           <div>

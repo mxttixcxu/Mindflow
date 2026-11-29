@@ -78,8 +78,8 @@ const MessageBubble = React.memo(({
     }
 
     return (
-        <div className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'} animate-fade-in group/msg`}>
-            <div className={`flex flex-col gap-1 max-w-[90%] md:max-w-[85%] ${msg.role === 'user' ? 'items-end' : 'items-start'}`}>
+        <div className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'} animate-fade-in group/msg w-full`}>
+            <div className={`flex flex-col gap-1 max-w-[92%] sm:max-w-[85%] min-w-0 ${msg.role === 'user' ? 'items-end' : 'items-start'}`}>
                 
                 {msg.role === 'user' && msg.attachments && msg.attachments.length > 0 && (
                     <div className="flex flex-wrap gap-2 mb-1 justify-end">
@@ -92,12 +92,12 @@ const MessageBubble = React.memo(({
                     </div>
                 )}
 
-                <div className={`flex gap-3 ${msg.role === 'user' ? 'flex-row-reverse' : ''}`}>
-                    <div className={`w-8 h-8 rounded-xl flex items-center justify-center flex-shrink-0 border shadow-sm ${msg.role === 'user' ? 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--text-main)]' : 'bg-gradient-to-br from-violet-600 to-indigo-600 text-white border-transparent'}`}>
-                        {msg.role === 'user' ? <User size={16} /> : <Bot size={16} />}
+                <div className={`flex gap-2 sm:gap-3 min-w-0 max-w-full ${msg.role === 'user' ? 'flex-row-reverse' : ''}`}>
+                    <div className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center flex-shrink-0 border shadow-sm ${msg.role === 'user' ? 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--text-main)]' : 'bg-gradient-to-br from-violet-600 to-indigo-600 text-white border-transparent'}`}>
+                        {msg.role === 'user' ? <User size={15} /> : <Bot size={15} />}
                     </div>
                     
-                    <div className={`p-4 rounded-2xl shadow-sm overflow-hidden min-w-[200px] ${
+                    <div className={`p-3 sm:p-4 rounded-2xl shadow-sm overflow-x-auto min-w-0 max-w-full ${
                         msg.role === 'user' 
                         ? 'bg-[var(--bg-card)] text-[var(--text-main)] border border-[var(--border)] rounded-tr-none' 
                         : 'bg-[var(--bg-card)] border border-[var(--border)] rounded-tl-none'
@@ -118,7 +118,7 @@ const MessageBubble = React.memo(({
                                 )}
                             </>
                         ) : (
-                            <p className="text-sm whitespace-pre-wrap leading-relaxed">{msg.text}</p>
+                            <p className="text-sm whitespace-pre-wrap break-words leading-relaxed">{msg.text}</p>
                         )}
                     </div>
                 </div>
@@ -488,17 +488,30 @@ const Chat = () => {
   };
 
   return (
-    <div className={`flex bg-[var(--bg-main)] overflow-hidden ${isFocusSessionActive ? 'h-[calc(100vh-10rem)] md:h-[calc(100vh-5.5rem)]' : 'h-[calc(100vh-4.5rem)] md:h-screen'}`}>
+    <div className={`flex bg-[var(--bg-main)] overflow-hidden relative w-full ${isFocusSessionActive ? 'h-[calc(100dvh-9rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] md:h-[calc(100vh-5.5rem)]' : 'h-[calc(100dvh-5.25rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] md:h-screen'}`}>
       
-      {/* SESSIONS SIDEBAR */}
+      {/* MOBILE DRAWER BACKDROP */}
+      {isSidebarOpen && (
+        <div
+          onClick={() => setIsSidebarOpen(false)}
+          className="md:hidden fixed inset-0 z-40 bg-black/60 backdrop-blur-sm animate-fade-in"
+        />
+      )}
+
+      {/* SESSIONS SIDEBAR (Overlay Drawer on Mobile, Inline Collapsible on Desktop) */}
       <div 
-        className={`border-r border-[var(--border)] bg-[var(--bg-card)] flex flex-col transition-all duration-300 ease-in-out relative ${isSidebarOpen ? 'w-64 opacity-100' : 'w-0 opacity-0 overflow-hidden'}`}
+        className={`border-r border-[var(--border)] bg-[var(--bg-card)] flex flex-col transition-all duration-300 ease-in-out fixed md:relative inset-y-0 left-0 z-50 md:z-auto pt-[env(safe-area-inset-top)] md:pt-0 pb-[env(safe-area-inset-bottom)] md:pb-0 ${isSidebarOpen ? 'w-72 max-w-[82vw] md:w-64 translate-x-0 opacity-100 shadow-2xl md:shadow-none' : '-translate-x-full md:translate-x-0 md:w-0 opacity-0 pointer-events-none md:pointer-events-auto overflow-hidden'}`}
       >
          <div className="p-4 border-b border-[var(--border)] flex justify-between items-center">
              <span className="text-xs font-bold text-[var(--text-muted)] uppercase tracking-wider pl-1">Chats</span>
-             <button onClick={() => createNewChatSession(t('chat.newChat'))} className="p-1.5 text-[var(--text-muted)] hover:text-violet-500 hover:bg-[var(--bg-input)] rounded-lg transition-colors" title={t('chat.newChat')}>
-                 <MessageSquarePlus size={18} />
-             </button>
+             <div className="flex items-center gap-1">
+               <button onClick={() => { createNewChatSession(t('chat.newChat')); if (window.innerWidth < 768) setIsSidebarOpen(false); }} className="p-1.5 text-[var(--text-muted)] hover:text-violet-500 hover:bg-[var(--bg-input)] rounded-lg transition-colors" title={t('chat.newChat')}>
+                   <MessageSquarePlus size={18} />
+               </button>
+               <button onClick={() => setIsSidebarOpen(false)} className="md:hidden p-1.5 text-[var(--text-muted)] hover:text-[var(--text-main)] rounded-lg">
+                   <X size={18} />
+               </button>
+             </div>
          </div>
          
          <div className="flex-1 overflow-y-auto custom-scrollbar p-2 space-y-0.5">
@@ -510,7 +523,7 @@ const Chat = () => {
              {chatSessions.map(session => (
                  <div 
                     key={session.id}
-                    onClick={() => { selectChatSession(session.id); }}
+                    onClick={() => { selectChatSession(session.id); if (window.innerWidth < 768) setIsSidebarOpen(false); }}
                     className={`group flex items-center justify-between px-3 py-2.5 rounded-lg cursor-pointer transition-all ${currentChatSessionId === session.id ? 'bg-[var(--bg-input)] text-[var(--text-main)]' : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-main)]'}`}
                  >
                     <div className="flex items-center gap-3 overflow-hidden w-full">
@@ -530,7 +543,7 @@ const Chat = () => {
                         )}
                         
                         {!editingSessionId && (
-                            <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                            <div className="flex items-center gap-1 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity">
                                 <button onClick={(e) => { e.stopPropagation(); startRename(session.id, session.title); }} className="p-1 hover:bg-[var(--bg-card)] rounded text-[var(--text-muted)] hover:text-[var(--text-main)]">
                                     <Edit2 size={12}/>
                                 </button>
@@ -546,39 +559,40 @@ const Chat = () => {
       </div>
 
       {/* MAIN CHAT AREA */}
-      <div className="flex-1 flex flex-col h-full relative min-w-0">
+      <div className="flex-1 flex flex-col h-full relative min-w-0 w-full">
         {/* HEADER */}
-        <div className="px-4 py-3 border-b border-[var(--border)] bg-[var(--bg-main)] flex justify-between items-center z-20">
-            <div className="flex items-center gap-3">
+        <div className="px-3 sm:px-4 py-2.5 sm:py-3 border-b border-[var(--border)] bg-[var(--bg-main)] flex justify-between items-center gap-2 z-20">
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
                 <button 
                     onClick={() => setIsSidebarOpen(!isSidebarOpen)} 
-                    className="p-2 -ml-2 text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-input)] rounded-lg transition-colors"
+                    className="p-2 -ml-1 text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-input)] rounded-lg transition-colors shrink-0"
+                    aria-label="Toggle chats"
                 >
                     <PanelLeft size={20} />
                 </button>
-                <div className="flex flex-col justify-center">
-                    <h1 className="text-sm font-bold text-[var(--text-main)] flex items-center gap-2">
+                <div className="flex flex-col justify-center min-w-0">
+                    <h1 className="text-sm font-bold text-[var(--text-main)] truncate">
                         {chatSessions.find(s => s.id === currentChatSessionId)?.title || "AI Coach"}
                     </h1>
                 </div>
             </div>
             
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                <button
                     onClick={toggleFocusSession}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium transition-all border shadow-sm ${
+                    className={`flex items-center justify-center gap-1.5 p-2 sm:px-3 sm:py-1.5 rounded-xl text-xs font-medium transition-all border shadow-sm ${
                         isFocusSessionActive
                             ? 'bg-violet-500/20 text-violet-300 border-violet-500/40'
                             : 'bg-[var(--bg-card)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text-main)]'
                     }`}
                     title="Ctrl+Shift+F / Esc"
                >
-                    <Focus size={14} className={isFocusSessionActive ? 'text-violet-400 animate-pulse' : ''} />
+                    <Focus size={15} className={isFocusSessionActive ? 'text-violet-400 animate-pulse' : ''} />
                     <span className="hidden sm:inline">{isFocusSessionActive ? t('focus.exit') : t('nav.focusSession')}</span>
                </button>
                <button 
                     onClick={() => setTimerVisibility(!timer.isVisible)}
-                    className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-sm font-mono transition-all border shadow-sm ${
+                    className={`flex items-center justify-center gap-1.5 p-2 sm:px-3 sm:py-1.5 rounded-xl text-xs sm:text-sm font-mono transition-all border shadow-sm ${
                         !timer.isActive
                             ? 'bg-[var(--bg-card)] text-[var(--text-muted)] border-[var(--border)]'
                             : timer.mode === 'shortBreak'
@@ -588,11 +602,13 @@ const Chat = () => {
                             : 'bg-violet-500/10 text-violet-500 border-violet-500/30 animate-pulse'
                     }`}
                 >
-                    <Timer size={16} />
-                    {timer.isActive 
-                    ? `${Math.floor(timer.timeLeft / 60)}:${(timer.timeLeft % 60).toString().padStart(2, '0')}` 
-                    : t('nav.timer')
-                    }
+                    <Timer size={15} />
+                    <span className={timer.isActive ? 'inline' : 'hidden sm:inline'}>
+                      {timer.isActive 
+                      ? `${Math.floor(timer.timeLeft / 60)}:${(timer.timeLeft % 60).toString().padStart(2, '0')}` 
+                      : t('nav.timer')
+                      }
+                    </span>
                 </button>
             </div>
         </div>
@@ -600,7 +616,7 @@ const Chat = () => {
         {/* MESSAGES */}
         <div 
             ref={scrollContainerRef}
-            className={`flex-1 overflow-y-auto px-4 md:px-12 space-y-6 pb-4 pt-4 relative transition-opacity duration-300 ${isContentReady ? 'opacity-100' : 'opacity-0'}`}
+            className={`flex-1 overflow-y-auto px-3 sm:px-4 md:px-12 space-y-4 sm:space-y-6 pb-4 pt-3 sm:pt-4 relative transition-opacity duration-300 ${isContentReady ? 'opacity-100' : 'opacity-0'}`}
             onScroll={handleScroll}
         >
             {chatHistory.length === 0 && (
@@ -671,7 +687,7 @@ const Chat = () => {
         </div>
 
         {/* INPUT AREA */}
-        <div className="p-4 md:p-6 bg-[var(--bg-main)] border-t border-[var(--border)] relative">
+        <div className="p-2.5 sm:p-4 md:p-6 bg-[var(--bg-main)] border-t border-[var(--border)] relative">
             {showScrollButton && (
                 <button 
                     onClick={() => scrollToBottom()}

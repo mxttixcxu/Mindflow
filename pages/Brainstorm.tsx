@@ -120,14 +120,14 @@ const Brainstorm = () => {
   };
 
   return (
-    <div className="p-8 max-w-4xl mx-auto min-h-screen">
+    <div className="px-4 pt-3 pb-6 sm:p-6 md:p-8 max-w-4xl mx-auto min-h-[calc(100dvh-5rem)] md:min-h-screen">
       <PageHeader 
         title={t('brainstorm.title')} 
         icon={Brain}
         subtitle={t('brainstorm.subtitle')}
       />
 
-      <div className="bg-[var(--bg-card)] rounded-xl border border-[var(--border)] transition-colors shadow-lg relative overflow-hidden group">
+      <div className="bg-[var(--bg-card)] rounded-2xl border border-[var(--border)] transition-colors shadow-lg relative overflow-hidden group">
         <div className="absolute top-0 left-0 w-1 h-full bg-[var(--accent)] opacity-0 group-focus-within:opacity-100 transition-opacity"/>
         <textarea
           value={input}
@@ -139,23 +139,23 @@ const Brainstorm = () => {
             }
           }}
           placeholder={t('brainstorm.placeholder')}
-          className="w-full h-64 p-8 text-base bg-transparent border-none text-[var(--text-main)] placeholder-[var(--text-muted)] focus:ring-0 resize-none font-sans tracking-wide leading-relaxed outline-none"
+          className="w-full h-48 sm:h-64 p-4 sm:p-6 md:p-8 text-base bg-transparent border-none text-[var(--text-main)] placeholder-[var(--text-muted)] focus:ring-0 resize-none font-sans tracking-wide leading-relaxed outline-none"
         />
-        <div className="flex justify-between items-center p-4 border-t border-[var(--border)] bg-[var(--bg-input)] gap-2">
-          <div className="flex items-center gap-2">
+        <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center p-3 sm:p-4 border-t border-[var(--border)] bg-[var(--bg-input)] gap-3">
+          <div className="flex items-center justify-between sm:justify-start gap-2">
             <VoiceMicButton
               onTranscript={(spoken) => setInput(prev => prev ? `${prev.trimEnd()} ${spoken}` : spoken)}
-              className="w-9 h-9 rounded-xl border border-[var(--border)] bg-[var(--bg-card)]"
-              size={16}
+              className="w-10 h-10 sm:w-9 sm:h-9 rounded-xl border border-[var(--border)] bg-[var(--bg-card)]"
+              size={17}
             />
-            <span className="text-[10px] text-[var(--text-muted)] font-mono uppercase tracking-wider">
+            <span className="text-[11px] sm:text-[10px] text-[var(--text-muted)] font-mono uppercase tracking-wider">
               {input.length} chars <span className="hidden sm:inline">• ⌘/Ctrl + Enter</span>
             </span>
           </div>
           <button
             onClick={handleAnalyze}
             disabled={isAnalyzing || !input.trim()}
-            className="flex items-center justify-center gap-2 bg-[var(--text-main)] text-[var(--bg-main)] hover:bg-[var(--text-main)] px-6 py-2.5 rounded-lg text-sm font-bold disabled:opacity-50 disabled:cursor-not-allowed min-w-[180px]"
+            className="w-full sm:w-auto flex items-center justify-center gap-2 bg-[var(--text-main)] text-[var(--bg-main)] hover:opacity-90 px-6 py-3 sm:py-2.5 rounded-xl sm:rounded-lg text-sm font-bold disabled:opacity-50 disabled:cursor-not-allowed sm:min-w-[180px]"
           >
             {isAnalyzing ? <><Loader2 className="animate-spin" size={16} /><span>{t('brainstorm.buttonProcessing')}</span></> : <><Sparkles size={16} /><span>{t('brainstorm.buttonAnalyze')}</span></>}
           </button>
@@ -163,12 +163,12 @@ const Brainstorm = () => {
       </div>
 
       {result && (
-        <div className="mt-10 animate-fade-in pb-20">
-          <div className="flex items-center justify-between mb-6">
-            <h2 className="text-lg font-semibold text-[var(--text-main)] flex items-center gap-2">
-              <CheckCircle className="text-emerald-500" size={20} /> {t('brainstorm.preview')}
+        <div className="mt-8 sm:mt-10 animate-fade-in pb-10 sm:pb-20">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-5 sm:mb-6">
+            <h2 className="text-base sm:text-lg font-semibold text-[var(--text-main)] flex items-center gap-2">
+              <CheckCircle className="text-emerald-500 shrink-0" size={20} /> {t('brainstorm.preview')}
             </h2>
-            <button onClick={handleConfirm} className="bg-emerald-600 hover:bg-emerald-700 text-white px-6 py-2 rounded-lg font-medium flex items-center gap-2 shadow-lg shadow-emerald-500/20 text-sm transition-all">
+            <button onClick={handleConfirm} className="w-full sm:w-auto justify-center bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 sm:py-2 rounded-xl sm:rounded-lg font-medium flex items-center gap-2 shadow-lg shadow-emerald-500/20 text-sm transition-all">
               {t('brainstorm.confirm')} <ArrowRight size={16} />
             </button>
           </div>

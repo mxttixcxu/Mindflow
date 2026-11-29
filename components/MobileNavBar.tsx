@@ -28,7 +28,7 @@ const MobileNavBar: React.FC = () => {
   if (!user) return null;
 
   const primaryTabs = [
-    { to: '/', icon: Brain, label: t('nav.brainstorm') },
+    { to: '/', icon: Brain, label: 'Brainstorm' },
     { to: '/tasks', icon: ListTodo, label: t('nav.tasks') },
     { to: '/chat', icon: Bot, label: t('nav.aiCoach') },
     { to: '/cards', icon: Layers, label: t('nav.cardStudy') },
@@ -52,8 +52,9 @@ const MobileNavBar: React.FC = () => {
         >
           <div
             onClick={e => e.stopPropagation()}
-            className="absolute bottom-0 inset-x-0 bg-[var(--bg-card)] border-t border-[var(--border)] rounded-t-3xl p-5 pb-8 shadow-2xl animate-slide-up space-y-5"
+            className="absolute bottom-0 inset-x-0 bg-[var(--bg-card)] border-t border-[var(--border)] rounded-t-3xl px-5 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl animate-slide-up space-y-5 max-h-[85dvh] overflow-y-auto"
           >
+            <div className="w-10 h-1 rounded-full bg-[var(--border)] mx-auto" />
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-3">
                 <div className="w-9 h-9 rounded-xl bg-[var(--bg-input)] border border-[var(--border)] flex items-center justify-center text-base">
@@ -162,33 +163,37 @@ const MobileNavBar: React.FC = () => {
       {/* Fixed Bottom Navigation Bar (Mobile Only) */}
       <nav
         aria-label="Mobile Navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-50 bg-[var(--bg-card)]/95 backdrop-blur-xl border-t border-[var(--border)] px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+        className="md:hidden fixed bottom-0 inset-x-0 z-50 bg-[var(--bg-card)]/95 backdrop-blur-xl border-t border-[var(--border)] px-1.5 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
       >
-        <div className="grid grid-cols-5 items-center max-w-md mx-auto">
+        <div className="grid grid-cols-5 items-center max-w-lg mx-auto">
           {primaryTabs.map(tab => {
             const active = pathname === tab.to;
             return (
               <Link
                 key={tab.to}
                 to={tab.to}
-                className={`flex flex-col items-center justify-center gap-1 py-1.5 rounded-xl transition-colors ${
+                className={`flex flex-col items-center justify-center gap-1 py-1.5 px-1 rounded-xl transition-colors ${
                   active ? 'text-violet-400' : 'text-[var(--text-muted)]'
                 }`}
               >
-                <tab.icon size={20} className={active ? 'stroke-[2.2px]' : 'stroke-[1.6px]'} />
-                <span className="text-[10px] font-medium truncate max-w-[64px]">{tab.label}</span>
+                <div className={`px-3 py-1 rounded-full transition-colors ${active ? 'bg-violet-500/15' : ''}`}>
+                  <tab.icon size={20} className={active ? 'stroke-[2.2px]' : 'stroke-[1.7px]'} />
+                </div>
+                <span className="text-[10px] font-medium truncate max-w-full leading-none">{tab.label}</span>
               </Link>
             );
           })}
 
           <button
             onClick={() => setDrawerOpen(!drawerOpen)}
-            className={`flex flex-col items-center justify-center gap-1 py-1.5 rounded-xl transition-colors relative ${
+            className={`flex flex-col items-center justify-center gap-1 py-1.5 px-1 rounded-xl transition-colors relative ${
               drawerOpen || isSecondaryActive ? 'text-violet-400' : 'text-[var(--text-muted)]'
             }`}
           >
-            <Menu size={20} />
-            <span className="text-[10px] font-medium">{t('nav.more')}</span>
+            <div className={`px-3 py-1 rounded-full transition-colors ${drawerOpen || isSecondaryActive ? 'bg-violet-500/15' : ''}`}>
+              <Menu size={20} />
+            </div>
+            <span className="text-[10px] font-medium leading-none">{t('nav.more')}</span>
             {(isSoundPlaying || timer.isActive) && (
               <span className="absolute top-1 right-4 w-2 h-2 rounded-full bg-violet-500 animate-pulse" />
             )}

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mindflow-pwa-v1';
+const CACHE_NAME = 'mindflow-pwa-v4';
 const APP_SHELL = [
   '/',
   '/manifest.json',

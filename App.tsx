@@ -3,6 +3,7 @@ import { HashRouter as Router, Routes, Route, Navigate, Outlet } from 'react-rou
 import Sidebar from './components/Sidebar';
 import MobileNavBar from './components/MobileNavBar';
 import GlobalTimer from './components/GlobalTimer';
+import DynamicTimerIsland from './components/DynamicTimerIsland';
 import SettingsModal from './components/SettingsModal';
 import SoundScapes from './components/SoundScapes';
 import WelcomeToast from './components/WelcomeToast';
@@ -36,14 +37,17 @@ const Layout = () => {
   if (!user) return <Navigate to="/login" replace />;
 
   return (
-    <div className="flex min-h-screen bg-[var(--bg-main)] transition-colors duration-300 relative">
+    <div className="flex min-h-[100dvh] w-full max-w-full overflow-x-clip bg-[var(--bg-main)] transition-colors duration-300 relative">
+      {/* Frosted iOS status-bar / Dynamic Island safe-area shield so scrolled content never bleeds under the clock */}
+      <div className="md:hidden fixed top-0 inset-x-0 h-[env(safe-area-inset-top)] bg-[var(--bg-main)]/95 backdrop-blur-xl z-40 pointer-events-none" />
       <Sidebar isCollapsed={isFocusSessionActive} />
-      <main className={`flex-1 min-w-0 transition-all duration-300 relative ${isFocusSessionActive ? 'ml-0 pb-20 md:pb-0' : 'ml-0 md:ml-64 pb-20 md:pb-0'}`}>
+      <main className={`flex-1 min-w-0 w-full transition-all duration-300 relative pt-[env(safe-area-inset-top)] md:pt-0 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-0 ${isFocusSessionActive ? 'ml-0' : 'ml-0 md:ml-64'}`}>
         <FocusSessionOverlay />
         <Suspense fallback={<LoadingScreen />}>
           <Outlet />
         </Suspense>
         {!isFocusSessionActive && <WelcomeToast />}
+        <DynamicTimerIsland />
         <GlobalTimer />
         <SettingsModal />
         <MobileNavBar />

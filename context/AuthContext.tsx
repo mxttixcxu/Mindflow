@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { User } from '../types';
 import { dbService } from '../services/DatabaseService';
-import { syncService } from '../services/SyncService';
+import { syncService, SyncUserRecord, countBundleItems, mergeUserBundles } from '../services/SyncService';
 import { Loader2 } from 'lucide-react';
 
 interface AuthContextType {
@@ -12,6 +12,7 @@ interface AuthContextType {
   updateUserAvatar: (avatar: string) => void;
   updateUserName: (name: string) => void;
   refreshUserFromDb: () => void;
+  applySyncedUser: (record: SyncUserRecord) => void;
   isAuthenticated: boolean;
   isLoading: boolean;
 }
@@ -47,6 +48,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!activeId) return;
     const rec = dbService.getUserById(activeId);
     if (rec) setUser(recordToUser(rec));
+  }, []);
+
+  const applySyncedUser = useCallback((record: SyncUserRecord) => {
+    localStorage.setItem(SESSION_KEY, record.id);
+    setUser(recordToUser(record));
   }, []);
 
   // Load initial user on mount
@@ -126,11 +132,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return 'Incorrect password.';
         }
 
-        // Pull newer remote data if available before finishing login
+        // Pull / merge remote data safely before finishing login
         const remoteBundle = await syncService.pullBundle(cleanEmail, password);
         if (remoteBundle) {
+          const localBundle = dbService.exportUserBundle(existingLocal.id);
           const localTs = Number(localStorage.getItem(`mindflow_sync_ts_${existingLocal.id}`) || '0');
-          if (remoteBundle.updatedAt > localTs) {
+          if (localTs === 0 && localBundle && countBundleItems(localBundle) > 0 && countBundleItems(remoteBundle) > 0) {
+            const merged = mergeUserBundles(localBundle, remoteBundle);
+            const imported = dbService.importUserBundle(merged);
+            localStorage.setItem(`mindflow_sync_ts_${imported.id}`, String(merged.updatedAt));
+            syncService.pushBundle(merged).catch(() => {});
+            setUser(recordToUser(imported));
+            localStorage.setItem(SESSION_KEY, imported.id);
+            return null;
+          } else if (remoteBundle.updatedAt > localTs && (countBundleItems(remoteBundle) > 0 || countBundleItems(localBundle) === 0)) {
             const imported = dbService.importUserBundle(remoteBundle);
             localStorage.setItem(`mindflow_sync_ts_${imported.id}`, String(remoteBundle.updatedAt));
             setUser(recordToUser(imported));
@@ -146,6 +161,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       // Not in this device's localStorage (e.g., logging in from phone!) -> check server / Supabase!
       const remoteCheck = await syncService.remoteAuth(cleanEmail, password);
+      if (remoteCheck.serverOutdated) {
+        return 'Il server MindFlow sul Mac va riavviato per attivare la sincronizzazione. Riavvia mindflow.sh (o npm run dev) sul Mac e riprova.';
+      }
       if (remoteCheck.found) {
         if (!remoteCheck.authorized) {
           return 'Incorrect password.';
@@ -159,7 +177,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
 
-      return 'Account not found. Assicurati di aver aperto prima MindFlow sul Mac (o attivato la Sync Cloud) per sincronizzare il profilo.';
+      return 'Account non trovato sul server. Apri prima MindFlow sul Mac (dove sei già loggato) e ricarica la pagina per caricare l’account, poi riprova qui.';
     }
   };
 
@@ -235,6 +253,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         updateUserAvatar,
         updateUserName,
         refreshUserFromDb,
+        applySyncedUser,
         isAuthenticated: !!user,
         isLoading,
       }}
