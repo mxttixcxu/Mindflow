@@ -1,21 +1,32 @@
 import { SoundType } from '../types';
 
+export const SYNTH_SOUNDS: SoundType[] = ['whiteNoise', 'pinkNoise', 'binauralAlpha', 'binauralBeta'];
+
+export function isSynthSound(sound: SoundType): boolean {
+  return SYNTH_SOUNDS.includes(sound);
+}
+
 export const SOUND_FILES: Record<SoundType, string> = {
-  rainWindow: '/Sounds/Rain%20hitting%20window.mp3',
-  softRain: '/Sounds/Soft%20rain.mp3',
-  fire: '/Sounds/Fire.mp3',
-  waves: '/Sounds/Waves.mp3',
-  forest: '/Sounds/Forest.wav',
-  night: '/Sounds/Nighty%20Forest.mp3',
-  birds: '/Sounds/Birds.mp3',
-  crickets: '/Sounds/Summer%20crickets.wav',
-  brown: '/Sounds/Brown%20Noise.mp3',
-  space: '/Sounds/Space.mp3',
-  underwater: '/Sounds/Underwater.mp3',
-  shower: '/Sounds/Shower.mp3',
-  city: '/Sounds/City.mp3',
-  people: '/Sounds/People%20talking.mp3',
-  electric: '/Sounds/Eletric%20Sound.mp3',
+  rainWindow: '/Sounds/Rain%20hitting%20window.m4a',
+  softRain: '/Sounds/Soft%20rain.m4a',
+  fire: '/Sounds/Fire.m4a',
+  waves: '/Sounds/Waves.m4a',
+  forest: '/Sounds/Forest.m4a',
+  night: '/Sounds/Nighty%20Forest.m4a',
+  birds: '/Sounds/Birds.m4a',
+  crickets: '/Sounds/Summer%20crickets.m4a',
+  brown: '/Sounds/Brown%20Noise.m4a',
+  space: '/Sounds/Space.m4a',
+  underwater: '/Sounds/Underwater.m4a',
+  shower: '/Sounds/Shower.m4a',
+  city: '/Sounds/City.m4a',
+  people: '/Sounds/People%20talking.m4a',
+  electric: '/Sounds/Eletric%20Sound.m4a',
+  // 0 KB synthesized Web Audio tracks
+  whiteNoise: '',
+  pinkNoise: '',
+  binauralAlpha: '',
+  binauralBeta: '',
 };
 
 export const SOUND_COLORS: Record<SoundType, string> = {
@@ -34,19 +45,28 @@ export const SOUND_COLORS: Record<SoundType, string> = {
   space: '#c084fc',
   waves: '#22d3ee',
   electric: '#f59e0b',
+  whiteNoise: '#e2e8f0',
+  pinkNoise: '#f472b6',
+  binauralAlpha: '#8b5cf6',
+  binauralBeta: '#06b6d4',
 };
 
 export const SOUND_GAIN: Partial<Record<SoundType, number>> = {
   waves: 1.25,
   shower: 0.35,
   electric: 0.45,
+  whiteNoise: 0.22,
+  pinkNoise: 0.32,
+  binauralAlpha: 0.24,
+  binauralBeta: 0.22,
 };
 
 export const SOUND_PRESETS: { id: string; sounds: Partial<Record<SoundType, number>> }[] = [
   { id: 'cozyRain', sounds: { rainWindow: 0.75, fire: 0.55 } },
   { id: 'deepForest', sounds: { forest: 0.7, birds: 0.45 } },
-  { id: 'nightFocus', sounds: { night: 0.65, crickets: 0.4, brown: 0.35 } },
+  { id: 'nightFocus', sounds: { night: 0.65, crickets: 0.4, pinkNoise: 0.35 } },
   { id: 'oceanStudy', sounds: { waves: 0.8, softRain: 0.4 } },
+  { id: 'deepAlpha', sounds: { binauralAlpha: 0.7, softRain: 0.45 } },
 ];
 
 export function getAdjustedVolume(baseVol: number, sound: SoundType, layerVol = 1): number {
@@ -56,10 +76,12 @@ export function getAdjustedVolume(baseVol: number, sound: SoundType, layerVol = 
 
 let sharedAudioCtx: AudioContext | null = null;
 
-function getAudioContext(): AudioContext | null {
+export function getSharedAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
   if (!sharedAudioCtx) {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (AudioCtx) {
       sharedAudioCtx = new AudioCtx();
     }
@@ -71,7 +93,7 @@ function getAudioContext(): AudioContext | null {
 }
 
 export function playTimerChime(type: 'focus' | 'break' = 'focus'): void {
-  const ctx = getAudioContext();
+  const ctx = getSharedAudioContext();
   if (!ctx) return;
 
   try {

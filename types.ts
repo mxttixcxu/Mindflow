@@ -6,8 +6,18 @@ export interface Task {
   date?: string; // YYYY-MM-DD
   completedDate?: string; // YYYY-MM-DD when marked completed
   projectId?: string;
+  testId?: string; // Link study tasks directly to an Exam
   priority?: 'low' | 'medium' | 'high';
   order?: number; // For drag and drop positioning
+  updatedAt?: number;
+}
+
+export interface SyllabusTopic {
+  id: string;
+  title: string;
+  confidence: 'red' | 'amber' | 'green';
+  lastReviewed?: string; // YYYY-MM-DD
+  notes?: string;
 }
 
 export interface Test {
@@ -20,9 +30,11 @@ export interface Test {
   maxScore?: number; // Default 30, can be 15, 24, 100 etc.
   cfu?: number; // University Credits (or weight), default 6
   readiness?: number; // 1-10 self-assessment of preparedness
-  type?: 'real' | 'simulation'; // New field to distinguish exam types
+  type?: 'real' | 'simulation'; // Distinguish real vs simulated exam
   durationMinutes?: number; // Actual elapsed duration for simulated exams
   completedAt?: number; // Exact completion timestamp for DNA chronotype & burnout analysis
+  syllabus?: SyllabusTopic[]; // Retrospective Revision Timetable checklist
+  updatedAt?: number;
 }
 
 export interface Project {
@@ -32,6 +44,7 @@ export interface Project {
   tasks: Task[];
   completed?: boolean; // Track if the project is archived/done
   description?: string; // Detailed notes
+  updatedAt?: number;
 }
 
 export interface Session {
@@ -44,8 +57,10 @@ export interface Session {
   durationMinutes: number;
   timestamp?: number; // Exact time of completion for DNA analysis
   distractions?: string[]; // Parking Lot items captured during session
-  learningOutcome?: string; // Stored output from Feynman/Active Recall methods
-  
+  primingQuestions?: string; // Saved priming questions / topic scope
+  learningOutcome?: string; // Stored output from Feynman/Active Recall/Blurting methods
+  updatedAt?: number;
+
   // Justin Sung's Visual Process Mapping Data
   preSession?: {
     when: string;
@@ -60,8 +75,10 @@ export interface Session {
 
 export interface Attachment {
   mimeType: string;
-  data: string; // Base64 string
+  data: string; // Base64 string (may be empty if stored in Vault)
   fileName?: string;
+  vaultDocId?: string; // Reference to Knowledge Vault document
+  geminiFileUri?: string; // Gemini Files API URI
 }
 
 export interface ChatSession {
@@ -69,6 +86,8 @@ export interface ChatSession {
   title: string;
   createdAt: number;
   updatedAt: number;
+  lastInteractionId?: string; // Stateful Gemini Interactions API thread ID
+  linkedVaultIds?: string[]; // Knowledge Vault PDFs pinned to this chat
 }
 
 export interface ChatMessage {
@@ -76,7 +95,7 @@ export interface ChatMessage {
   text: string;
   timestamp: number;
   attachments?: Attachment[];
-  sessionId?: string; // New field to link to a session
+  sessionId?: string;
 }
 
 export interface StudyDNA {
@@ -88,14 +107,14 @@ export interface StudyDNA {
   todayLoadMinutes?: number; // effective cognitive load units today
   fatigueDays?: number; // consecutive heavy days contributing to burnout
   memoryHealth: number; // 0-100%
-  // New computed metrics for Radar Chart (0-100)
+  // Computed metrics for Radar Chart (0-100)
   metrics: {
     attention: number;
     memory: number;
     energy: number;
     consistency: number;
     efficiency: number;
-  }
+  };
 }
 
 export type Stats = {
@@ -103,8 +122,8 @@ export type Stats = {
   disciplineScore: number;
   efficiencyScore: number;
   dedicationScore: number;
-  totalStudyMinutes: number; // Added field
-  averageGrade: number; // New metric (Weighted Average / 30 scaled)
+  totalStudyMinutes: number;
+  averageGrade: number; // Weighted Average / 30 scaled
   streak: number;
   dna: StudyDNA;
 };
@@ -133,23 +152,61 @@ export interface User {
 export interface TimerState {
   isActive: boolean;
   timeLeft: number; // seconds
+  plannedDurationSeconds?: number; // tracks original + "+5m" extensions for accurate progress & logging
+  elapsedSeconds?: number; // true focused seconds tracked
+  cycleCount?: number; // Pomodoro cycle counter (1..4)
+  activeTaskId?: string | null;
+  activeTestId?: string | null;
   isVisible: boolean;
   mode: 'focus' | 'shortBreak' | 'longBreak';
   endTime?: number; // Timestamp for drift-proof calculation
 }
 
 export type AccentColor = 'violet' | 'emerald' | 'blue' | 'amber' | 'rose';
+export type AppTheme = 'dark' | 'light' | 'system' | 'oled' | 'sepia';
+export type FontScale = 'compact' | 'normal' | 'large';
+export type FontFamilyPref = 'default' | 'hyperlegible';
+export type GradingScale = '30' | '100' | '4';
+export type ConfidenceLevel = 'low' | 'medium' | 'high';
+
+export interface OcclusionMask {
+  id: string;
+  x: number; // percentage 0..100
+  y: number; // percentage 0..100
+  w: number; // percentage 0..100
+  h: number; // percentage 0..100
+  label?: string;
+}
+
+export interface FlashcardReviewEntry {
+  date: string; // YYYY-MM-DD
+  rating: 'again' | 'hard' | 'good' | 'easy';
+  confidence?: ConfidenceLevel;
+  ts: number;
+}
 
 export interface Flashcard {
   id: string;
   front: string;
   back: string;
+  // Legacy SM-2 + FSRS-5 fields (backward compatible)
   easeFactor: number;
   interval: number;
   repetitions: number;
   nextReviewDate: string; // YYYY-MM-DD
   lastReviewedAt?: number;
-  reviewDates?: string[]; // YYYY-MM-DD history of reviews for consistency heatmap
+  reviewDates?: string[]; // YYYY-MM-DD history for heatmap
+  // FSRS-5 Core State
+  stability?: number; // S (days until 90% retrievability)
+  difficulty?: number; // D (1..10)
+  lapses?: number; // Failed review counter (for Leech detection)
+  fsrsState?: 'new' | 'learning' | 'review' | 'relearning';
+  // Rich Card Types
+  cardType?: 'basic' | 'cloze' | 'occlusion';
+  imageData?: string; // Data URL or Vault reference for Image Occlusion
+  occlusionMasks?: OcclusionMask[];
+  // Detailed review log for true retention & metacognitive calibration
+  reviewLog?: FlashcardReviewEntry[];
 }
 
 export interface FlashcardDeck {
@@ -157,22 +214,99 @@ export interface FlashcardDeck {
   title: string;
   subject?: string;
   testId?: string;
+  vaultDocIds?: string[]; // Linked Knowledge Vault documents
   cards: Flashcard[];
   createdAt: number;
   updatedAt: number;
 }
 
+export interface VaultDocument {
+  id: string;
+  title: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  subject?: string;
+  testId?: string;
+  createdAt: number;
+  updatedAt: number;
+  geminiFileUri?: string;
+  geminiFileExpiresAt?: number;
+  textPreview?: string;
+}
+
+export interface QuizAttempt {
+  id: string;
+  date: string; // YYYY-MM-DD
+  timestamp: number;
+  title: string;
+  subject?: string;
+  testId?: string;
+  mode: 'written' | 'oral';
+  score: number; // 0-30
+  maxScore: number;
+  durationMinutes: number;
+  questionsCount: number;
+  missedTopics: string[];
+  overallFeedback: string;
+  questions?: QuizQuestion[];
+  evaluation?: QuizEvaluation;
+}
+
+export interface CalibrationEntry {
+  id: string;
+  ts: number;
+  date: string;
+  source: 'flashcard' | 'quiz';
+  confidence: ConfidenceLevel;
+  wasCorrect: boolean;
+}
+
+export interface SyncTombstone {
+  entity: 'task' | 'test' | 'project' | 'session' | 'deck' | 'chat_session' | 'vault_doc' | 'quiz_attempt';
+  id: string;
+  deletedAt: number;
+}
+
+export interface CustomSoundMix {
+  id: string;
+  name: string;
+  sounds: Partial<Record<SoundType, number>>;
+}
+
+export interface SavedHypotheticalExam {
+  id: string;
+  label: string;
+  grade: number;
+  cumLaude: boolean;
+  cfu: number;
+}
+
 export interface AppSettings {
-  theme: 'dark' | 'light';
+  theme: AppTheme;
   accentColor?: AccentColor;
   language: 'en' | 'it';
   notifications: boolean;
+  timerChimeEnabled?: boolean;
+  dailyFlashcardReminder?: boolean;
+  // Typography & Comfort
+  fontScale?: FontScale;
+  fontFamily?: FontFamilyPref;
   // Timer Settings
   focusDuration: number; // minutes
   shortBreakDuration: number; // minutes
   longBreakDuration: number; // minutes
-  // Graduation target credits
+  autoStartBreak?: boolean;
+  autoStartFocus?: boolean;
+  autoPlaySoundInFocus?: boolean;
+  // Academic / Simulator Settings
   targetCfu?: number;
+  gradingScale?: GradingScale;
+  targetRetention?: number; // FSRS target retention (0.80..0.97, default 0.90)
+  savedSimExams?: SavedHypotheticalExam[];
+  thesisBonus?: number;
+  // SoundScapes Pro
+  customSoundMixes?: CustomSoundMix[];
 }
 
 export interface PageDrafts {
@@ -182,9 +316,10 @@ export interface PageDrafts {
 }
 
 export type SoundType =
-  | 'people' | 'rainWindow' | 'city' | 'night' | 'forest' 
-  | 'crickets' | 'birds' | 'brown' | 'softRain' | 'underwater' 
-  | 'shower' | 'fire' | 'space' | 'waves' | 'electric';
+  | 'people' | 'rainWindow' | 'city' | 'night' | 'forest'
+  | 'crickets' | 'birds' | 'brown' | 'softRain' | 'underwater'
+  | 'shower' | 'fire' | 'space' | 'waves' | 'electric'
+  | 'whiteNoise' | 'pinkNoise' | 'binauralAlpha' | 'binauralBeta';
 
 // Quiz Types
 export interface QuizQuestion {
@@ -202,5 +337,6 @@ export interface QuizEvaluation {
     isCorrect: boolean;
     feedback: string;
     correctAnswer?: string;
+    topic?: string;
   }[];
 }

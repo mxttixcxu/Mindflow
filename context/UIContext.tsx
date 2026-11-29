@@ -2,12 +2,18 @@ import React, { createContext, useContext, useState, useCallback, useEffect, use
 
 export type ToastType = 'success' | 'error' | 'warning' | 'info';
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 export interface ToastItem {
   id: string;
   message: string;
   title?: string;
   type: ToastType;
   duration: number;
+  action?: ToastAction;
 }
 
 export interface ConfirmOptions {
@@ -24,7 +30,7 @@ interface ActiveConfirm extends ConfirmOptions {
 
 interface UIContextType {
   toasts: ToastItem[];
-  showToast: (message: string, type?: ToastType, title?: string, duration?: number) => void;
+  showToast: (message: string, type?: ToastType, title?: string, duration?: number, action?: ToastAction) => void;
   dismissToast: (id: string) => void;
   confirmDialog: (options: ConfirmOptions | string) => Promise<boolean>;
   activeConfirm: ActiveConfirm | null;
@@ -56,13 +62,14 @@ export const UIProvider: React.FC<{ children: React.ReactNode }> = ({ children }
   }, []);
 
   const showToast = useCallback(
-    (message: string, type: ToastType = 'info', title?: string, duration = 4200) => {
+    (message: string, type: ToastType = 'info', title?: string, duration = 4200, action?: ToastAction) => {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      setToasts(prev => [...prev.slice(-4), { id, message, title, type, duration }]);
+      const effectiveDuration = action ? Math.max(duration, 6500) : duration;
+      setToasts(prev => [...prev.slice(-4), { id, message, title, type, duration: effectiveDuration, action }]);
 
       const timer = setTimeout(() => {
         dismissToast(id);
-      }, duration);
+      }, effectiveDuration);
       timersRef.current.set(id, timer);
     },
     [dismissToast]

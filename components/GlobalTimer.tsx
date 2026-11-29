@@ -1,12 +1,14 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
+import { useNavigate } from 'react-router-dom';
 import { useTimer, useStudy } from '../context/StudyContext';
 import { getAccentPalette } from '../utils/themeConfig';
-import { Play, Pause, RotateCcw, X, Zap, Coffee, Brain, Plus } from 'lucide-react';
+import { Play, Pause, RotateCcw, X, Zap, Coffee, Brain, Plus, Maximize2 } from 'lucide-react';
 
 const GlobalTimer = () => {
   const { timer, toggleTimer, resetTimer, addMinutesToTimer, setTimerVisibility, setTimerMode } = useTimer();
-  const { t, settings } = useStudy();
+  const { t, settings, tasks } = useStudy();
+  const navigate = useNavigate();
   const accentPal = getAccentPalette(settings.accentColor);
 
   if (!timer.isVisible) return null;
@@ -23,10 +25,12 @@ const GlobalTimer = () => {
       : timer.mode === 'shortBreak'
       ? settings.shortBreakDuration
       : settings.longBreakDuration) * 60;
-  const effectiveTotal = Math.max(totalSeconds, timer.timeLeft);
+  const effectiveTotal = Math.max(timer.plannedDurationSeconds || totalSeconds, timer.timeLeft);
   const elapsedPercent = effectiveTotal > 0
     ? Math.max(0, Math.min(100, ((effectiveTotal - timer.timeLeft) / effectiveTotal) * 100))
     : 0;
+
+  const linkedTask = timer.activeTaskId ? tasks.find(tk => tk.id === timer.activeTaskId) : undefined;
 
   const modeConfig = {
     focus: {
@@ -66,16 +70,14 @@ const GlobalTimer = () => {
       <div
         className={`fixed z-[105] inset-x-4 bottom-[calc(5rem+env(safe-area-inset-bottom))] md:inset-x-auto md:bottom-6 md:right-6 md:w-76 bg-[var(--bg-card)]/95 border rounded-3xl animate-scale-in overflow-hidden backdrop-blur-md shadow-2xl ${currentTheme.border}`}
       >
-        {/* Top Mode Segmented Switcher + Close */}
+        {/* Top Mode Segmented Switcher + Full Session + Close */}
         <div className="flex items-center justify-between gap-2 px-4 pt-3.5 pb-2">
           <div className="flex items-center gap-1 bg-[var(--bg-input)] p-1 rounded-xl border border-[var(--border)] flex-1">
-            {(
-              [
-                { id: 'focus', label: t('focus.work') },
-                { id: 'shortBreak', label: t('focus.break') },
-                { id: 'longBreak', label: t('focus.longBreak') },
-              ] as const
-            ).map(m => (
+            {([
+              { id: 'focus', label: t('focus.work') },
+              { id: 'shortBreak', label: t('focus.break') },
+              { id: 'longBreak', label: t('focus.longBreak') },
+            ] as const).map(m => (
               <button
                 key={m.id}
                 type="button"
@@ -93,16 +95,36 @@ const GlobalTimer = () => {
 
           <button
             type="button"
+            onClick={() => {
+              setTimerVisibility(false);
+              navigate('/session', {
+                state: linkedTask ? { taskId: linkedTask.id, taskTitle: linkedTask.title, testId: linkedTask.testId } : undefined
+              });
+            }}
+            className="p-2 rounded-full bg-[var(--bg-input)] text-[var(--text-muted)] hover:text-violet-400 transition-colors shrink-0"
+            title={t('nav.activeSession')}
+            aria-label={t('nav.activeSession')}
+          >
+            <Maximize2 size={14} />
+          </button>
+
+          <button
+            type="button"
             onClick={() => setTimerVisibility(false)}
             className="p-2 rounded-full bg-[var(--bg-input)] text-[var(--text-muted)] hover:text-[var(--text-main)] transition-colors shrink-0"
-            aria-label="Close timer"
+            aria-label={t('common.close')}
           >
             <X size={16} />
           </button>
         </div>
 
-        {/* Circular Progress Ring + Time */}
         <div className="px-5 pt-1 pb-5 flex flex-col items-center">
+          {linkedTask && (
+            <div className="text-[11px] text-[var(--text-muted)] truncate max-w-full mb-1 px-2">
+              🎯 {linkedTask.title}
+            </div>
+          )}
+
           <div className="relative w-36 h-36 flex items-center justify-center my-1">
             <svg className="w-full h-full -rotate-90" viewBox="0 0 124 124">
               <circle cx="62" cy="62" r={ringR} fill="none" stroke="var(--bg-input)" strokeWidth="6" />
@@ -123,7 +145,7 @@ const GlobalTimer = () => {
               <div className="flex items-center gap-1 mb-0.5">
                 <Icon size={12} style={{ color: currentTheme.hex }} />
                 <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                  {currentTheme.label}
+                  {currentTheme.label} · {timer.cycleCount || 1}/4
                 </span>
               </div>
               <div
@@ -135,7 +157,6 @@ const GlobalTimer = () => {
             </div>
           </div>
 
-          {/* Primary Controls */}
           <div className="flex items-center justify-center gap-4 mt-2 w-full">
             <button
               type="button"

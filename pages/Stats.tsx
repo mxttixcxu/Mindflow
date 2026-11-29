@@ -4,7 +4,8 @@ import { useAuth } from '../context/AuthContext';
 import { getAccentPalette } from '../utils/themeConfig';
 import { addDaysToLocalDate, parseLocalDate } from '../utils/dateUtils';
 import { aggregateDailyStudyActivity, DailyStudyActivity } from '../utils/studyActivity';
-import { isCardDue } from '../utils/sm2';
+import { isCardDue, computeTrueRetention } from '../utils/sm2';
+import { SavedHypotheticalExam } from '../types';
 import {
   Tooltip, ResponsiveContainer, Radar, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis,
   BarChart, Bar, XAxis, YAxis, CartesianGrid
@@ -12,23 +13,17 @@ import {
 import {
   Target, Clock, Zap, Award, Activity, Battery, Brain, Moon, Sun, Lock, X, Hexagon,
   GraduationCap, Dna, Microscope, BookOpen, Timer, Repeat, Layers, AlertTriangle, Flame,
-  TrendingUp, Calendar, BarChart3, Calculator, Plus, Trash2, RotateCcw
+  TrendingUp, Calendar, BarChart3, Calculator, Plus, Trash2, RotateCcw, Gauge, Sparkles
 } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
 
-interface HypotheticalExam {
-  id: string;
-  label: string;
-  grade: number;
-  cumLaude: boolean;
-  cfu: number;
-}
-
 const Stats = () => {
-  const { stats, t, getAllBadges, triggerEasterEgg, sessions, tests, decks, tasks, setIsSoundMenuOpen, settings, updateSettings } = useStudy();
+  const { stats, t, getAllBadges, triggerEasterEgg, sessions, tests, decks, tasks, calibrationLog, setIsSoundMenuOpen, settings, updateSettings } = useStudy();
   const { user } = useAuth();
   const accentPal = getAccentPalette(settings.accentColor);
   const locale = settings.language === 'it' ? 'it-IT' : 'en-US';
+  const isIt = settings.language === 'it';
+  const gradingScale = settings.gradingScale || '30';
 
   const { dna } = stats;
 
@@ -52,13 +47,25 @@ const Stats = () => {
     });
   };
 
-  // What-If Graduation Simulator State
-  const [simExams, setSimExams] = useState<HypotheticalExam[]>([]);
+  // Persisted What-If Graduation Simulator State
+  const simExams: SavedHypotheticalExam[] = settings.savedSimExams || [];
+  const thesisBonus = settings.thesisBonus ?? 4;
+  const setSimExams = (updater: SavedHypotheticalExam[] | ((prev: SavedHypotheticalExam[]) => SavedHypotheticalExam[])) => {
+    const next = typeof updater === 'function' ? updater(simExams) : updater;
+    updateSettings({ savedSimExams: next });
+  };
   const [simLabel, setSimLabel] = useState('');
   const [simGrade, setSimGrade] = useState<number>(28);
   const [simCumLaude, setSimCumLaude] = useState(false);
   const [simCfu, setSimCfu] = useState<number>(6);
   const targetCfu = settings.targetCfu || 180;
+
+  const formatGradeByScale = (score30: number) => {
+    if (gradingScale === '100') return `${((score30 / 30) * 100).toFixed(1)}`;
+    if (gradingScale === '4') return `${((score30 / 30) * 4).toFixed(2)}`;
+    return formatStat(score30);
+  };
+  const scaleSuffix = gradingScale === '100' ? '/100' : gradingScale === '4' ? '/4.0' : '/30';
 
   const completedSessions = useMemo(() => sessions.filter(s => s.completed), [sessions]);
   const simulatedExams = useMemo(() => tests.filter(item => item.type === 'simulation'), [tests]);
@@ -316,12 +323,61 @@ const Stats = () => {
       currentBase110,
       projectedAvg,
       projectedBase110,
+      currentFinal110: currentBase110 > 0 ? currentBase110 + thesisBonus : 0,
+      projectedFinal110: projectedBase110 > 0 ? projectedBase110 + thesisBonus : 0,
       simTotalCfu,
       avgDelta: simExams.length > 0 && realCfu > 0 ? projectedAvg - currentAvg : 0,
       baseDelta: simExams.length > 0 && realCfu > 0 ? projectedBase110 - currentBase110 : 0,
-      cfuProgressPct: Math.min(100, Math.round((realCfu / Math.max(1, targetCfu)) * 100))
+      cfuProgressPct: Math.min(100, Math.round((realCfu / Math.max(1, targetCfu)) * 100)),
+      simCfuProgressPct: Math.min(100, Math.round((simTotalCfu / Math.max(1, targetCfu)) * 100)),
     };
-  }, [tests, simExams, targetCfu]);
+  }, [tests, simExams, targetCfu, thesisBonus]);
+
+  // --- FSRS-5 TRUE RETENTION & METACOGNITIVE CALIBRATION ("DUNNING-KRUGER DETECTOR") ---
+  const trueRetention = useMemo(
+    () => computeTrueRetention(decks.flatMap(d => d.cards || [])),
+    [decks]
+  );
+
+  const calibrationMetrics = useMemo(() => {
+    const buckets: Record<'low' | 'medium' | 'high', { total: number; correct: number; expected: number }> = {
+      low: { total: 0, correct: 0, expected: 35 },
+      medium: { total: 0, correct: 0, expected: 70 },
+      high: { total: 0, correct: 0, expected: 92 },
+    };
+    (calibrationLog || []).forEach(entry => {
+      const b = buckets[entry.confidence];
+      if (!b) return;
+      b.total += 1;
+      if (entry.wasCorrect) b.correct += 1;
+    });
+
+    const total = buckets.low.total + buckets.medium.total + buckets.high.total;
+    const rows = (['low', 'medium', 'high'] as const).map(level => {
+      const b = buckets[level];
+      const actual = b.total > 0 ? Math.round((b.correct / b.total) * 100) : null;
+      return { level, total: b.total, expected: b.expected, actual };
+    });
+
+    let diagnosis: 'insufficient' | 'calibrated' | 'overconfident' | 'underconfident' = 'insufficient';
+    let gap = 0;
+    if (total >= 5) {
+      let weightedExpected = 0;
+      let weightedActual = 0;
+      rows.forEach(r => {
+        if (r.actual !== null) {
+          weightedExpected += r.expected * r.total;
+          weightedActual += r.actual * r.total;
+        }
+      });
+      gap = Math.round((weightedExpected - weightedActual) / total);
+      if (gap >= 12) diagnosis = 'overconfident';
+      else if (gap <= -12) diagnosis = 'underconfident';
+      else diagnosis = 'calibrated';
+    }
+
+    return { total, rows, diagnosis, gap };
+  }, [calibrationLog]);
 
   const handleAddSimExam = (e: React.FormEvent) => {
     e.preventDefault();
@@ -364,8 +420,8 @@ const Stats = () => {
 
     sortedTests.forEach(item => {
       const max = Number(item.maxScore) && Number(item.maxScore) > 0 ? Number(item.maxScore) : 30;
-      const gradeVal = item.cumLaude ? 30.5 : Number(item.grade);
-      const normalized = Math.min(30.5, (gradeVal / max) * 30);
+      const gradeVal = item.cumLaude ? max : Number(item.grade);
+      const normalized = item.cumLaude ? 30.5 : Math.min(30, (gradeVal / max) * 30);
       const weight = Number(item.cfu) && Number(item.cfu) > 0 ? Number(item.cfu) : 6;
       normalizedValues.push({ val: normalized, weight });
       weightedSum += normalized * weight;
@@ -397,7 +453,7 @@ const Stats = () => {
       confidence = normalizedValues.length >= 4 ? 'High' : 'Medium';
     }
 
-    const clampedPrediction = Math.min(30.5, Math.max(18, Math.round(prediction * 10) / 10));
+    const clampedPrediction = Math.min(30.5, Math.max(0, Math.round(prediction * 10) / 10));
 
     return {
       score: clampedPrediction,
@@ -460,7 +516,7 @@ const Stats = () => {
   };
 
   const getBurnoutColor = () => {
-    if (dna.burnoutRisk === 'Critical') return 'text-violet-500';
+    if (dna.burnoutRisk === 'Critical') return 'text-red-600';
     if (dna.burnoutRisk === 'High') return 'text-rose-500';
     if (dna.burnoutRisk === 'Moderate') return 'text-amber-500';
     return 'text-emerald-500';
@@ -685,9 +741,9 @@ const Stats = () => {
         title={t('stats.dashboard')}
         subtitle={`${t('stats.level')} ${user?.level} ${t('stats.scholar')} • ${user?.xp} XP`}
         extra={
-          <div onClick={handleLogoClick} className="ml-2 cursor-pointer opacity-20 hover:opacity-100 transition-opacity">
+          <button type="button" onClick={handleLogoClick} aria-label="MindFlow" className="ml-2 cursor-pointer opacity-20 hover:opacity-100 transition-opacity p-1">
             <Hexagon size={16} />
-          </div>
+          </button>
         }
       />
 
@@ -811,9 +867,9 @@ const Stats = () => {
             </div>
             <div className="flex items-end gap-1.5 sm:gap-2">
               <div className={`text-2xl sm:text-3xl font-bold ${gradePrediction.hasGrades && gradePrediction.score >= 24 ? 'text-emerald-500' : gradePrediction.hasGrades && gradePrediction.score >= 18 ? 'text-[var(--text-main)]' : 'text-amber-500'}`}>
-                {gradePrediction.hasGrades ? formatStat(gradePrediction.score) : '-'}
+                {gradePrediction.hasGrades ? formatGradeByScale(gradePrediction.score) : '-'}
               </div>
-              {gradePrediction.hasGrades && <span className="text-xs sm:text-sm text-[var(--text-muted)] mb-0.5 sm:mb-1">/30</span>}
+              {gradePrediction.hasGrades && <span className="text-xs sm:text-sm text-[var(--text-muted)] mb-0.5 sm:mb-1">{scaleSuffix}</span>}
             </div>
           </div>
           <div className="flex flex-col gap-1 mt-1">
@@ -834,7 +890,7 @@ const Stats = () => {
             </div>
             {gradePrediction.hasGrades ? (
               <div className="text-[9px] text-[var(--text-muted)] font-mono opacity-80">
-                {t('stats.currentAvg')}: <span className="text-[var(--text-main)]">{formatStat(gradePrediction.currentActual)}</span>
+                {t('stats.currentAvg')}: <span className="text-[var(--text-main)]">{formatGradeByScale(gradePrediction.currentActual)}{scaleSuffix}</span>
               </div>
             ) : (
               <p className="text-[9px] text-[var(--text-muted)] leading-tight opacity-75">{t('stats.noGradesHint')}</p>
@@ -849,7 +905,7 @@ const Stats = () => {
           { icon: Target, label: t('stats.focus'), val: hasData ? `${stats.focusScore}%` : '-', sub: t('stats.distractionFree'), color: 'text-blue-500' },
           { icon: Clock, label: t('stats.discipline'), val: hasData ? `${stats.disciplineScore}%` : '-', sub: t('stats.tasksAndConsistency'), color: 'text-violet-500' },
           { icon: Zap, label: t('stats.efficiency'), val: hasData ? `${(stats.efficiencyScore / 10).toFixed(1)}/10` : '-', sub: t('stats.avgRating'), color: 'text-emerald-500' },
-          { icon: GraduationCap, label: t('stats.avgGrade'), val: stats.averageGrade > 0 ? formatStat(stats.averageGrade) : 'N/A', sub: t('stats.weightedOutOf30'), color: 'text-rose-500' },
+          { icon: GraduationCap, label: t('stats.avgGrade'), val: stats.averageGrade > 0 ? formatGradeByScale(stats.averageGrade) : 'N/A', sub: gradingScale === '30' ? t('stats.weightedOutOf30') : (isIt ? `Media pesata ${scaleSuffix}` : `Weighted avg ${scaleSuffix}`), color: 'text-rose-500' },
           { icon: Flame, label: t('stats.streak'), val: `${stats.streak} ${t('stats.days')}`, sub: t('stats.dailyHabit'), color: 'text-orange-500' },
           { icon: Award, label: t('stats.dedication'), val: totalHoursDisplay, sub: t('stats.totalStudyTime'), color: 'text-amber-500' }
         ].map((item, idx) => (
@@ -1047,6 +1103,125 @@ const Stats = () => {
         </div>
       </div>
 
+      {/* METACOGNITIVE CALIBRATION ("DUNNING-KRUGER DETECTOR") & FSRS-5 TRUE RETENTION */}
+      <div className="grid lg:grid-cols-12 gap-5 sm:gap-6 mb-6 sm:mb-8">
+        <div className="lg:col-span-8 bg-[var(--bg-card)] p-4 sm:p-6 rounded-2xl border border-[var(--border)] shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div>
+              <h2 className="text-base font-bold text-[var(--text-main)] flex items-center gap-2">
+                <Gauge size={18} className="text-violet-500" />
+                {isIt ? 'Calibrazione Metacognitiva (Dunning-Kruger Detector)' : 'Metacognitive Calibration (Dunning-Kruger Detector)'}
+              </h2>
+              <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                {isIt
+                  ? 'Confronta la sicurezza dichiarata prima di girare la flashcard con il ricordo effettivo'
+                  : 'Compares your declared confidence before flipping a flashcard against actual recall'}
+              </p>
+            </div>
+            <span className={`text-[11px] font-bold px-2.5 py-1 rounded-full border ${
+              calibrationMetrics.diagnosis === 'calibrated'
+                ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25'
+                : calibrationMetrics.diagnosis === 'overconfident'
+                ? 'bg-rose-500/10 text-rose-400 border-rose-500/25'
+                : calibrationMetrics.diagnosis === 'underconfident'
+                ? 'bg-blue-500/10 text-blue-400 border-blue-500/25'
+                : 'bg-[var(--bg-input)] text-[var(--text-muted)] border-[var(--border)]'
+            }`}>
+              {calibrationMetrics.diagnosis === 'calibrated'
+                ? (isIt ? '✓ Ben Calibrato' : '✓ Well Calibrated')
+                : calibrationMetrics.diagnosis === 'overconfident'
+                ? (isIt ? `⚠ Overconfident (+${calibrationMetrics.gap}%)` : `⚠ Overconfident (+${calibrationMetrics.gap}%)`)
+                : calibrationMetrics.diagnosis === 'underconfident'
+                ? (isIt ? `↑ Underconfident (${calibrationMetrics.gap}%)` : `↑ Underconfident (${calibrationMetrics.gap}%)`)
+                : (isIt ? `${calibrationMetrics.total}/5 valutazioni` : `${calibrationMetrics.total}/5 ratings`)}
+            </span>
+          </div>
+
+          {calibrationMetrics.total === 0 ? (
+            <div className="p-4 rounded-xl bg-[var(--bg-input)]/60 border border-dashed border-[var(--border)] text-xs text-[var(--text-muted)]">
+              {isIt
+                ? 'Usa i pulsanti di sicurezza (Bassa / Media / Alta) durante il ripasso delle Flashcard per rilevare l’illusione di competenza prima dell’esame.'
+                : 'Tap the confidence strip (Low / Medium / High) while reviewing Flashcards to detect illusions of competence before exam day.'}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {calibrationMetrics.rows.map(row => {
+                const label = row.level === 'low'
+                  ? (isIt ? 'Sicurezza Bassa' : 'Low Confidence')
+                  : row.level === 'medium'
+                  ? (isIt ? 'Sicurezza Media' : 'Medium Confidence')
+                  : (isIt ? 'Sicurezza Alta' : 'High Confidence');
+                const barColor = row.actual === null
+                  ? 'bg-zinc-500/30'
+                  : Math.abs(row.actual - row.expected) <= 12
+                  ? 'bg-emerald-500'
+                  : row.actual < row.expected
+                  ? 'bg-rose-500'
+                  : 'bg-blue-500';
+                return (
+                  <div key={row.level} className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-[var(--text-main)]">
+                        {label} <span className="text-[10px] font-mono text-[var(--text-muted)]">(n={row.total})</span>
+                      </span>
+                      <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                        {isIt ? 'Atteso' : 'Expected'} {row.expected}% ·{' '}
+                        <strong className="text-[var(--text-main)]">
+                          {row.actual !== null ? `${row.actual}% ${isIt ? 'reale' : 'actual'}` : '—'}
+                        </strong>
+                      </span>
+                    </div>
+                    <div className="relative h-2.5 rounded-full bg-[var(--bg-input)] overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-700 ${barColor}`}
+                        style={{ width: `${row.actual ?? 0}%` }}
+                      />
+                      <div
+                        className="absolute top-0 bottom-0 w-0.5 bg-[var(--text-main)]/70"
+                        style={{ left: `${row.expected}%` }}
+                        title={`${isIt ? 'Target ideale' : 'Ideal calibration'}: ${row.expected}%`}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="lg:col-span-4 bg-[var(--bg-card)] p-4 sm:p-6 rounded-2xl border border-[var(--border)] shadow-sm flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1.5">
+                <Sparkles size={14} className="text-emerald-400" /> FSRS-5 True Retention
+              </span>
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-violet-500/10 text-violet-400 border border-violet-500/20">
+                Target {Math.round((settings.targetRetention ?? 0.90) * 100)}%
+              </span>
+            </div>
+            <div className="flex items-baseline gap-2 mt-2">
+              <span className={`text-3xl font-bold font-mono ${
+                trueRetention.totalLogged === 0
+                  ? 'text-[var(--text-muted)]'
+                  : trueRetention.pct >= Math.round((settings.targetRetention ?? 0.90) * 100) - 5
+                  ? 'text-emerald-500'
+                  : 'text-amber-500'
+              }`}>
+                {trueRetention.totalLogged > 0 ? `${trueRetention.pct}%` : '—'}
+              </span>
+              <span className="text-xs text-[var(--text-muted)] font-mono">
+                / {trueRetention.totalLogged} {isIt ? 'ripassi FSRS' : 'FSRS reviews'}
+              </span>
+            </div>
+          </div>
+          <p className="text-[11px] text-[var(--text-muted)] mt-3 pt-3 border-t border-[var(--border)] leading-relaxed">
+            {isIt
+              ? 'Percentuale reale di carte ricordate (Bene / Facile) su tutte le revisioni registrate con FSRS-5. Puoi regolare il target (80%–95%) nelle Impostazioni.'
+              : 'Actual percentage of recalled cards (Good / Easy) across FSRS-5 reviews. Adjust your retention target (80%–95%) in Settings.'}
+          </p>
+        </div>
+      </div>
+
       {/* NEW: GRADUATION BASE (/110), CFU TRACKER & WHAT-IF SIMULATOR */}
       <div className="bg-[var(--bg-card)] p-4 sm:p-6 rounded-2xl border border-[var(--border)] shadow-sm mb-6 sm:mb-8">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
@@ -1101,9 +1276,22 @@ const Stats = () => {
           </div>
 
           <div className="p-4 rounded-xl bg-[var(--bg-input)] border border-violet-500/25">
-            <span className="text-[10px] uppercase font-bold tracking-wider text-violet-400 block mb-1">
-              {t('stats.simulator.graduationBase')} (/110)
-            </span>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <span className="text-[10px] uppercase font-bold tracking-wider text-violet-400">
+                {t('stats.simulator.graduationBase')} (/110)
+              </span>
+              <label className="inline-flex items-center gap-1 text-[10px] font-mono text-[var(--text-muted)]">
+                {isIt ? 'Tesi +' : 'Thesis +'}
+                <input
+                  type="number"
+                  min={0}
+                  max={11}
+                  value={thesisBonus}
+                  onChange={e => updateSettings({ thesisBonus: Math.max(0, Math.min(11, Number(e.target.value) || 0)) })}
+                  className="w-10 bg-[var(--bg-main)] border border-[var(--border)] rounded px-1 py-0.5 text-center text-[var(--text-main)] font-bold outline-none focus:border-violet-500"
+                />
+              </label>
+            </div>
             <div className="flex items-baseline gap-2">
               <span className="text-2xl font-bold font-mono text-[var(--text-main)]">
                 {graduationMetrics.realCfu > 0 ? graduationMetrics.currentBase110.toFixed(2) : '—'}
@@ -1119,6 +1307,17 @@ const Stats = () => {
                 </span>
               )}
             </div>
+            {graduationMetrics.realCfu > 0 && (
+              <div className="text-[10px] font-mono text-[var(--text-muted)] mt-1">
+                {isIt ? 'Voto finale stimato:' : 'Est. final grade:'}{' '}
+                <strong className="text-emerald-400">
+                  {(() => {
+                    const finalScore = simExams.length > 0 ? graduationMetrics.projectedFinal110 : graduationMetrics.currentFinal110;
+                    return finalScore >= 110.5 ? '110L' : `${Math.min(110, Math.round(finalScore))}/110`;
+                  })()}
+                </strong>
+              </div>
+            )}
           </div>
 
           <div className="p-4 rounded-xl bg-[var(--bg-input)] border border-[var(--border)]">
@@ -1126,7 +1325,12 @@ const Stats = () => {
               <span className="text-[10px] uppercase font-bold tracking-wider text-[var(--text-muted)]">
                 {t('stats.simulator.cfuProgress')}
               </span>
-              <span className="text-xs font-mono font-bold text-violet-400">{graduationMetrics.cfuProgressPct}%</span>
+              <span className="text-xs font-mono font-bold text-violet-400">
+                {graduationMetrics.cfuProgressPct}%
+                {simExams.length > 0 && graduationMetrics.simCfuProgressPct !== graduationMetrics.cfuProgressPct && (
+                  <span> → {graduationMetrics.simCfuProgressPct}%</span>
+                )}
+              </span>
             </div>
             <div className="text-lg font-bold font-mono text-[var(--text-main)] mb-2">
               {graduationMetrics.realCfu}
@@ -1136,7 +1340,7 @@ const Stats = () => {
             <div className="h-1.5 w-full bg-[var(--bg-main)] rounded-full overflow-hidden">
               <div
                 className="h-full bg-gradient-to-r from-violet-600 to-indigo-500 rounded-full transition-all duration-500"
-                style={{ width: `${Math.min(100, Math.round((graduationMetrics.simTotalCfu / Math.max(1, targetCfu)) * 100))}%` }}
+                style={{ width: `${graduationMetrics.simCfuProgressPct}%` }}
               />
             </div>
           </div>

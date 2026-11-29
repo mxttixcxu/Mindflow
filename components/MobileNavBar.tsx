@@ -1,16 +1,21 @@
-import React, { useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import React, { useMemo, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Brain, ListTodo, Bot, Layers, Menu, X, FolderKanban, Calendar, BarChart2,
-  Volume2, Timer, Focus, Settings, LogOut, Cloud
+  Home, Brain, ListTodo, Bot, Layers, Menu, X, FolderKanban, Calendar, BarChart2,
+  Volume2, Timer, Focus, Settings, LogOut, Cloud, FolderArchive, Play, Search
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { useStudy, useTimer } from '../context/StudyContext';
+import { useStudy, useTimer, getLocalDate } from '../context/StudyContext';
+import { isCardDue } from '../utils/sm2';
+import { normalizeDate } from '../utils/dateUtils';
+import { openCommandPalette } from './CommandPalette';
 
 const MobileNavBar: React.FC = () => {
   const { user, logout } = useAuth();
   const {
     t,
+    tasks,
+    decks,
     isFocusSessionActive,
     toggleFocusSession,
     setIsSettingsOpen,
@@ -22,21 +27,30 @@ const MobileNavBar: React.FC = () => {
   } = useStudy();
   const { timer, setTimerVisibility } = useTimer();
   const location = useLocation();
+  const navigate = useNavigate();
   const pathname = location.pathname;
   const [drawerOpen, setDrawerOpen] = useState(false);
+
+  const today = getLocalDate();
+  const { dueCards, activeTasks } = useMemo(() => ({
+    dueCards: decks.reduce((acc, d) => acc + d.cards.filter(c => isCardDue(c, today)).length, 0),
+    activeTasks: tasks.filter(tk => !tk.completed && (!tk.date || tk.date === 'null' || normalizeDate(tk.date) <= today)).length,
+  }), [decks, tasks, today]);
 
   if (!user) return null;
 
   const primaryTabs = [
-    { to: '/', icon: Brain, label: 'Brainstorm' },
-    { to: '/tasks', icon: ListTodo, label: t('nav.tasks') },
-    { to: '/chat', icon: Bot, label: t('nav.aiCoach') },
-    { to: '/cards', icon: Layers, label: t('nav.cardStudy') },
+    { to: '/', icon: Home, label: t('nav.home'), badge: 0 },
+    { to: '/tasks', icon: ListTodo, label: t('nav.tasks'), badge: activeTasks },
+    { to: '/cards', icon: Layers, label: t('nav.cardStudy'), badge: dueCards },
+    { to: '/chat', icon: Bot, label: t('nav.aiCoach'), badge: 0 },
   ];
 
   const secondaryLinks = [
+    { to: '/brainstorm', icon: Brain, label: t('nav.brainstorm') },
     { to: '/overview', icon: FolderKanban, label: t('nav.projects') },
     { to: '/calendar', icon: Calendar, label: t('nav.calendar') },
+    { to: '/vault', icon: FolderArchive, label: t('nav.vault') },
     { to: '/stats', icon: BarChart2, label: t('nav.stats') },
   ];
 
@@ -44,7 +58,6 @@ const MobileNavBar: React.FC = () => {
 
   return (
     <>
-      {/* Drawer Overlay for Secondary Pages & Quick Tools */}
       {drawerOpen && (
         <div
           onClick={() => setDrawerOpen(false)}
@@ -52,7 +65,7 @@ const MobileNavBar: React.FC = () => {
         >
           <div
             onClick={e => e.stopPropagation()}
-            className="absolute bottom-0 inset-x-0 bg-[var(--bg-card)] border-t border-[var(--border)] rounded-t-3xl px-5 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl animate-slide-up space-y-5 max-h-[85dvh] overflow-y-auto"
+            className="absolute bottom-0 inset-x-0 bg-[var(--bg-card)] border-t border-[var(--border)] rounded-t-3xl px-5 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl animate-slide-up space-y-4 max-h-[85dvh] overflow-y-auto"
           >
             <div className="w-10 h-1 rounded-full bg-[var(--border)] mx-auto" />
             <div className="flex items-center justify-between">
@@ -65,20 +78,40 @@ const MobileNavBar: React.FC = () => {
                   <div className="text-[10px] font-mono text-[var(--text-muted)] flex items-center gap-1.5">
                     <span>LVL {user.level}</span>
                     <span>•</span>
-                    <span className={`inline-flex items-center gap-1 ${syncStatus === 'synced' ? 'text-emerald-400' : 'text-[var(--text-muted)]'}`}>
+                    <span className={`inline-flex items-center gap-1 ${
+                      syncStatus === 'error' ? 'text-rose-400' : syncStatus === 'synced' ? 'text-emerald-400' : 'text-[var(--text-muted)]'
+                    }`}>
                       <Cloud size={10} />
-                      {syncBackend === 'supabase' ? 'Cloud' : syncBackend === 'local-server' ? 'Sync' : 'Offline'}
+                      {syncStatus === 'error' ? 'Sync Error' : syncBackend === 'supabase' ? 'Cloud' : syncBackend === 'local-server' ? 'Sync' : 'Offline'}
                     </span>
                   </div>
                 </div>
               </div>
-              <button
-                onClick={() => setDrawerOpen(false)}
-                className="p-2 rounded-full bg-[var(--bg-input)] text-[var(--text-muted)]"
-              >
-                <X size={18} />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => { setDrawerOpen(false); openCommandPalette(); }}
+                  className="p-2 rounded-full bg-[var(--bg-input)] text-[var(--text-muted)]"
+                  aria-label="Search"
+                >
+                  <Search size={17} />
+                </button>
+                <button
+                  onClick={() => setDrawerOpen(false)}
+                  className="p-2 rounded-full bg-[var(--bg-input)] text-[var(--text-muted)]"
+                  aria-label="Close menu"
+                >
+                  <X size={18} />
+                </button>
+              </div>
             </div>
+
+            {/* Active Session CTA */}
+            <button
+              onClick={() => { setDrawerOpen(false); navigate('/session'); }}
+              className="w-full py-2.5 rounded-2xl bg-violet-600 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-lg shadow-violet-500/20"
+            >
+              <Play size={14} fill="currentColor" /> {t('nav.activeSession')}
+            </button>
 
             {/* Extra Navigation Pages */}
             <div className="grid grid-cols-3 gap-2">
@@ -95,7 +128,7 @@ const MobileNavBar: React.FC = () => {
                         : 'bg-[var(--bg-input)] border-[var(--border)] text-[var(--text-main)]'
                     }`}
                   >
-                    <item.icon size={20} />
+                    <item.icon size={19} />
                     <span className="truncate max-w-full text-[11px]">{item.label}</span>
                   </Link>
                 );
@@ -160,7 +193,7 @@ const MobileNavBar: React.FC = () => {
         </div>
       )}
 
-      {/* Fixed Bottom Navigation Bar (Mobile Only) */}
+      {/* Fixed Bottom Navigation Bar */}
       <nav
         aria-label="Mobile Navigation"
         className="md:hidden fixed bottom-0 inset-x-0 z-50 bg-[var(--bg-card)]/95 backdrop-blur-xl border-t border-[var(--border)] px-1.5 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
@@ -172,12 +205,17 @@ const MobileNavBar: React.FC = () => {
               <Link
                 key={tab.to}
                 to={tab.to}
-                className={`flex flex-col items-center justify-center gap-1 py-1.5 px-1 rounded-xl transition-colors ${
+                className={`flex flex-col items-center justify-center gap-1 py-1.5 px-1 rounded-xl transition-colors relative ${
                   active ? 'text-violet-400' : 'text-[var(--text-muted)]'
                 }`}
               >
-                <div className={`px-3 py-1 rounded-full transition-colors ${active ? 'bg-violet-500/15' : ''}`}>
+                <div className={`px-3 py-1 rounded-full transition-colors relative ${active ? 'bg-violet-500/15' : ''}`}>
                   <tab.icon size={20} className={active ? 'stroke-[2.2px]' : 'stroke-[1.7px]'} />
+                  {tab.badge > 0 && (
+                    <span className="absolute -top-0.5 right-0.5 min-w-[15px] h-[15px] px-1 rounded-full bg-violet-600 text-white text-[9px] font-bold flex items-center justify-center">
+                      {tab.badge > 99 ? '99' : tab.badge}
+                    </span>
+                  )}
                 </div>
                 <span className="text-[10px] font-medium truncate max-w-full leading-none">{tab.label}</span>
               </Link>

@@ -3,8 +3,10 @@ import type { Request, Response } from 'express';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { registerNextGenAIRoutes, buildMediaParts } from './serverRoutesAI.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -41,11 +43,11 @@ const isProd =
   process.env.NODE_ENV === 'production' ||
   (!runningViaTsx && fs.existsSync(path.join(__dirname, 'dist')));
 
-// Primary balanced-fast model and ultra-fast zero-thinking fallback
+// Primary balanced-fast model and high-throughput 1M-context lite model
 const PRIMARY_MODEL = 'gemini-4-hydrogen';
-const LITE_MODEL = 'gemini-3.1-flash-lite';
+const LITE_MODEL = 'gemini-3.5-flash-lite';
 
-function getClient(): GoogleGenAI {
+function getClient(apiVersion?: 'v1' | 'v1beta'): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY is not configured. Please check Settings > Secrets.');
@@ -53,6 +55,7 @@ function getClient(): GoogleGenAI {
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
+      ...(apiVersion ? { apiVersion } : {}),
       headers: {
         'User-Agent': 'aistudio-build',
       },
@@ -118,13 +121,32 @@ function parseJSON(text: string): any {
     try {
       const firstBracket = cleaned.indexOf('[');
       const lastBracket = cleaned.lastIndexOf(']');
-      if (firstBracket !== -1 && lastBracket > firstBracket) {
-        return JSON.parse(cleaned.substring(firstBracket, lastBracket + 1));
-      }
       const firstBrace = cleaned.indexOf('{');
       const lastBrace = cleaned.lastIndexOf('}');
-      if (firstBrace !== -1 && lastBrace > firstBrace) {
-        return JSON.parse(cleaned.substring(firstBrace, lastBrace + 1));
+
+      // Try whichever outer container starts first (prevents slicing inner [...] from outer { "tasks": [...] })
+      const tryObjectFirst =
+        firstBrace !== -1 && lastBrace > firstBrace && (firstBracket === -1 || firstBrace < firstBracket);
+
+      if (tryObjectFirst) {
+        try {
+          return JSON.parse(cleaned.substring(firstBrace, lastBrace + 1));
+        } catch {
+          if (firstBracket !== -1 && lastBracket > firstBracket) {
+            return JSON.parse(cleaned.substring(firstBracket, lastBracket + 1));
+          }
+        }
+      } else {
+        if (firstBracket !== -1 && lastBracket > firstBracket) {
+          try {
+            return JSON.parse(cleaned.substring(firstBracket, lastBracket + 1));
+          } catch {
+            // fall through to object
+          }
+        }
+        if (firstBrace !== -1 && lastBrace > firstBrace) {
+          return JSON.parse(cleaned.substring(firstBrace, lastBrace + 1));
+        }
       }
     } catch {
       // ignore
@@ -222,6 +244,31 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '50mb' }));
 
+  // Lightweight gzip compression for JSON & static text assets (zero extra dependency)
+  app.use((req: Request, res: Response, next) => {
+    const accept = String(req.headers['accept-encoding'] || '');
+    if (!accept.includes('gzip') || req.path.endsWith('/stream')) {
+      return next();
+    }
+    const origJson = res.json.bind(res);
+    res.json = ((body: any) => {
+      try {
+        const raw = Buffer.from(JSON.stringify(body), 'utf8');
+        if (raw.length >= 2048) {
+          const gz = zlib.gzipSync(raw);
+          res.setHeader('Content-Encoding', 'gzip');
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Vary', 'Accept-Encoding');
+          return res.send(gz);
+        }
+      } catch {
+        // Fallback to standard res.json
+      }
+      return origJson(body);
+    }) as any;
+    next();
+  });
+
   app.use('/api', (req: Request, res: Response, next) => {
     if (req.method === 'OPTIONS') {
       return res.sendStatus(204);
@@ -235,12 +282,20 @@ async function startServer() {
 
   // --- GEMINI API ROUTES ---
 
-  // 1. Brainstorm quick task/test/project extraction (uses ultra-fast LITE model)
+  // 1. Brainstorm 2.0 (context-aware with existing projects/exams + PDF/image support + distributed subtasks)
   app.post('/api/gemini/brainstorm', async (req: Request, res: Response) => {
     try {
-      const { input, localDate } = req.body || {};
-      if (!input || typeof input !== 'string') {
-        return res.status(400).json({ error: 'Input text is required.' });
+      const {
+        input = '',
+        localDate,
+        existingProjects = [],
+        existingTests = [],
+        files = [],
+        fileUris = [],
+      } = req.body || {};
+      const hasMedia = (Array.isArray(files) && files.length > 0) || (Array.isArray(fileUris) && fileUris.length > 0);
+      if ((!input || typeof input !== 'string' || !input.trim()) && !hasMedia) {
+        return res.status(400).json({ error: 'Input text or attachment is required.' });
       }
 
       const todayStr = typeof localDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(localDate)
@@ -248,32 +303,51 @@ async function startServer() {
         : formatLocalDate(new Date());
 
       const calendarRef = buildUpcomingCalendarReference(todayStr);
-      const cacheKey = `brainstorm:${todayStr}:${input.trim()}`;
-      const cached = getCached(cacheKey);
+      const projCtx = Array.isArray(existingProjects)
+        ? existingProjects.slice(0, 20).map((p: any) => ({ id: p.id, title: p.title, deadline: p.deadline }))
+        : [];
+      const testCtx = Array.isArray(existingTests)
+        ? existingTests.slice(0, 20).map((t: any) => ({ id: t.id, title: t.title, subject: t.subject, date: t.date }))
+        : [];
+
+      const cacheKey = !hasMedia
+        ? `brainstorm:${todayStr}:${projCtx.length}:${testCtx.length}:${String(input).trim()}`
+        : '';
+      const cached = cacheKey ? getCached(cacheKey) : null;
       if (cached) {
         return res.json(cached);
       }
 
-      const prompt = `Role: Precise Academic Scheduler.
-Task: Extract tasks, tests/exams, and projects from the user input.
+      const prompt = `Role: Precise Academic Scheduler for MindFlow Second Brain.
+Task: Extract tasks, tests/exams, and projects from the user input and any attached syllabus/whiteboard/PDF image.
 
 REFERENCE CALENDAR (Use these EXACT YYYY-MM-DD dates):
 Today: ${todayStr}
 Upcoming days:
 ${calendarRef}
 
+EXISTING ACTIVE PROJECTS (link matching tasks with exact "projectId" instead of creating duplicate projects!):
+${JSON.stringify(projCtx)}
+
+EXISTING UPCOMING EXAMS (link matching study tasks with exact "testId" instead of creating duplicate exams!):
+${JSON.stringify(testCtx)}
+
 RULES:
-1. Date block logic: If a header/line mentions a day or date (e.g. "Domani:", "Martedì:", "Venerdì", "25 novembre", "prossima settimana", "fra 2 giorni"), apply that exact YYYY-MM-DD date from the Reference Calendar to EVERY following item until a new date is specified. If no date is mentioned, default to ${todayStr}.
-2. Always format dates strictly as YYYY-MM-DD. Never output past years or dates from previous years unless explicitly requested.
-3. Split comma-separated or "e"/"and"-joined distinct activities on a line into separate task objects (unless it is a single course name like "Algoritmi e Strutture Dati").
-4. Priority: "alta"/"high"/"urgente" -> "high", "bassa"/"low" -> "low", otherwise "medium".
-5. Classify exams/tests into "tests", projects into "projects", and all other actionable study items into "tasks".
+1. Date block logic: Apply mentioned dates ("Domani:", "Venerdì", "25 novembre", etc.) strictly as YYYY-MM-DD using the Reference Calendar. Default to ${todayStr}.
+2. Split distinct comma- or "e"/"and"-joined activities into separate tasks.
+3. Priority: "alta"/"high"/"urgente" -> "high", "bassa"/"low" -> "low", otherwise "medium".
+4. Context Linking: If a task belongs to one of the EXISTING PROJECTS, set its "projectId" to that exact id. If a study task prepares for one of the EXISTING EXAMS, set its "testId" to that exact id.
+5. Project Subtasks Distribution: For NEW projects with subtasks, give each subtask a realistic intermediate YYYY-MM-DD date distributed between ${todayStr} and the project's deadline (NEVER dump all subtasks on deadline day!).
+6. Classify exams/tests into "tests" (with optional cfu integer, default 6), new projects into "projects", and actionable study items into "tasks".
 
 USER INPUT:
-${input}`;
+${String(input || '').trim() || '(Analyze the attached image/document and extract all exams, deadlines, projects, and actionable study tasks.)'}`;
+
+      const mediaParts = buildMediaParts(files, fileUris, getFilePart);
 
       const response = await generateFastContent({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        contents: [{ role: 'user', parts: [...mediaParts, { text: prompt }] }],
+        preferHighReasoning: hasMedia,
         config: {
           responseMimeType: 'application/json',
           responseSchema: {
@@ -287,6 +361,8 @@ ${input}`;
                     title: { type: Type.STRING },
                     date: { type: Type.STRING },
                     priority: { type: Type.STRING },
+                    projectId: { type: Type.STRING },
+                    testId: { type: Type.STRING },
                   },
                   required: ['title', 'date', 'priority'],
                 },
@@ -299,6 +375,7 @@ ${input}`;
                     title: { type: Type.STRING },
                     subject: { type: Type.STRING },
                     date: { type: Type.STRING },
+                    cfu: { type: Type.INTEGER },
                   },
                   required: ['title', 'date'],
                 },
@@ -312,7 +389,14 @@ ${input}`;
                     deadline: { type: Type.STRING },
                     subtasks: {
                       type: Type.ARRAY,
-                      items: { type: Type.STRING },
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          title: { type: Type.STRING },
+                          date: { type: Type.STRING },
+                        },
+                        required: ['title'],
+                      },
                     },
                   },
                   required: ['title', 'deadline'],
@@ -331,7 +415,7 @@ ${input}`;
         projects: Array.isArray(parsed.projects) ? parsed.projects : [],
       };
 
-      setCached(cacheKey, normalized);
+      if (cacheKey) setCached(cacheKey, normalized);
       res.json(normalized);
     } catch (err: any) {
       const mapped = mapApiError(err);
@@ -545,16 +629,28 @@ ${input}`;
 
   async function runFlashcardsPipeline(params: {
     files: any[];
+    fileUris?: { uri: string; mimeType: string }[];
     language: string;
     topicOrNotes: string;
     coverageDepth?: string;
+    cardStyle?: 'standard' | 'cloze';
     existingFronts?: string[];
+    isAborted?: () => boolean;
     onProgress?: (ev: FlashcardProgressEvent) => void;
   }): Promise<{
     cards: FlashcardItem[];
     meta: { sectionsCount: number; conceptsCount: number; depth: FlashcardCoverageDepth };
   }> {
-    const { files = [], language = 'en', topicOrNotes = '', existingFronts = [], onProgress } = params;
+    const {
+      files = [],
+      fileUris = [],
+      language = 'en',
+      topicOrNotes = '',
+      cardStyle = 'standard',
+      existingFronts = [],
+      isAborted,
+      onProgress,
+    } = params;
     const lang = language === 'it' ? 'ITALIANO' : 'ENGLISH';
     const rawDepth = params.coverageDepth;
     const depth: FlashcardCoverageDepth =
@@ -562,9 +658,14 @@ ${input}`;
         ? rawDepth
         : 'exhaustive';
 
-    const fileParts = Array.isArray(files)
-      ? files.map((f: any) => getFilePart(f.base64, f.mimeType))
-      : [];
+    const fileParts = buildMediaParts(files, fileUris, getFilePart);
+
+    const clozeDirective =
+      cardStyle === 'cloze'
+        ? `\nCLOZE DELETION FORMAT REQUIRED:
+- Format EVERY "front" as a concise, high-yield statement containing 1 or 2 cloze deletions using exact syntax {{c1::missing term or formula}} (e.g., "Secondo il Teorema di Rolle, se f è continua in [a,b] e derivabile in (a,b) con f(a)=f(b), esiste almeno un punto c tale che {{c1::f'(c) = 0}}.").
+- In "back", provide the full revealed answer plus a crisp conceptual explanation or formula breakdown.\n`
+        : '';
 
     const topicFocus = topicOrNotes?.trim()
       ? `\n--- SPECIFIC TOPIC / STUDY NOTES PROVIDED ---\n${topicOrNotes.trim()}\n`
@@ -596,7 +697,7 @@ ${input}`;
       const standardPrompt = `You are a world-class academic tutor and master educator.
 Analyze all the provided study material, notes, and topics and generate high-yield active recall flashcards covering all primary concepts.
 Language: ${lang}.
-${topicFocus}${existingBlock}
+${topicFocus}${existingBlock}${clozeDirective}
 RULES:
 1. Cover every core concept, key definition, primary formula, and main distinction clearly without arbitrary low caps.
 2. Atomic Active Recall: test ONE specific concept per card. Keep each "front" self-contained so it makes full sense when shuffled in spaced repetition.
@@ -753,6 +854,7 @@ Return strictly valid JSON matching the schema with an ordered list of sections 
 
     const runWorker = async () => {
       while (true) {
+        if (isAborted?.()) break;
         const idx = nextBatchIndex++;
         if (idx >= batches.length) break;
 
@@ -762,7 +864,7 @@ Return strictly valid JSON matching the schema with an ordered list of sections 
 
         const sectionPrompt = `You are a world-class university tutor generating EXHAUSTIVE active-recall flashcards for ONE SPECIFIC SECTION of the attached study material.
 Language: ${lang}.
-${topicFocus}
+${topicFocus}${clozeDirective}
 TARGET SECTION (${idx + 1} of ${batches.length}): "${batch.title}"${locationNote}
 
 MANDATORY CONCEPT CHECKLIST FOR THIS SECTION (${batch.concepts.length} items):
@@ -848,17 +950,21 @@ STRICT EXHAUSTIVENESS & QUALITY RULES:
     try {
       const {
         files = [],
+        fileUris = [],
         language = 'en',
         topicOrNotes = '',
         coverageDepth,
+        cardStyle,
         existingFronts = [],
       } = req.body || {};
 
       const { cards } = await runFlashcardsPipeline({
         files,
+        fileUris,
         language,
         topicOrNotes,
         coverageDepth,
+        cardStyle,
         existingFronts,
       });
 
@@ -869,7 +975,7 @@ STRICT EXHAUSTIVENESS & QUALITY RULES:
     }
   });
 
-  // 2b. Flashcards generation with live SSE progress (prevents proxy timeouts on large PDFs)
+  // 2b. Flashcards generation with live SSE progress (prevents proxy timeouts & cancels on disconnect)
   app.post('/api/gemini/flashcards/stream', async (req: Request, res: Response) => {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
@@ -877,62 +983,85 @@ STRICT EXHAUSTIVENESS & QUALITY RULES:
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
+    let clientClosed = false;
+    req.on('close', () => {
+      clientClosed = true;
+    });
+
     const keepalive = setInterval(() => {
+      if (clientClosed) return;
       try {
         res.write(': keepalive\n\n');
       } catch {
-        // Ignore write after close
+        clientClosed = true;
       }
     }, 15000);
 
     try {
       const {
         files = [],
+        fileUris = [],
         language = 'en',
         topicOrNotes = '',
         coverageDepth,
+        cardStyle,
         existingFronts = [],
       } = req.body || {};
 
       const { cards, meta } = await runFlashcardsPipeline({
         files,
+        fileUris,
         language,
         topicOrNotes,
         coverageDepth,
+        cardStyle,
         existingFronts,
+        isAborted: () => clientClosed,
         onProgress: (progress) => {
+          if (clientClosed) return;
           try {
             res.write(`data: ${JSON.stringify({ type: 'progress', ...progress })}\n\n`);
           } catch {
-            // Ignore write after close
+            clientClosed = true;
           }
         },
       });
 
       clearInterval(keepalive);
-      res.write(`data: ${JSON.stringify({ type: 'done', cards, meta })}\n\n`);
-      res.end();
+      if (!clientClosed) {
+        res.write(`data: ${JSON.stringify({ type: 'done', cards, meta })}\n\n`);
+        res.end();
+      }
     } catch (err: any) {
       clearInterval(keepalive);
-      const mapped = mapApiError(err);
-      res.write(`data: ${JSON.stringify({ type: 'error', error: mapped.message })}\n\n`);
-      res.end();
+      if (!clientClosed) {
+        const mapped = mapApiError(err);
+        res.write(`data: ${JSON.stringify({ type: 'error', error: mapped.message })}\n\n`);
+        res.end();
+      }
     }
   });
 
-  // 3. Simulated Exam Quiz generation (adaptive full coverage)
+  // 3. Simulated Exam Quiz generation (adaptive full coverage + Weak-Spot Flywheel)
   app.post('/api/gemini/quiz', async (req: Request, res: Response) => {
     try {
-      const { files = [], language = 'en', topicOrNotes = '' } = req.body || {};
+      const { files = [], fileUris = [], language = 'en', topicOrNotes = '', weakTopics = [] } = req.body || {};
       const lang = language === 'it' ? 'ITALIANO' : 'ENGLISH';
       const topicFocus = topicOrNotes?.trim()
         ? `\n--- SPECIFIC TOPIC / STUDY NOTES PROVIDED ---\n${topicOrNotes.trim()}\n`
         : '';
+      const weakFocus =
+        Array.isArray(weakTopics) && weakTopics.length > 0
+          ? `\n--- STUDENT'S PREVIOUS WEAK SPOTS (ENSURE DEDICATED TARGETED QUESTIONS ON THESE) ---\n${weakTopics
+              .slice(0, 15)
+              .map((w: any, i: number) => `${i + 1}. ${w}`)
+              .join('\n')}\n`
+          : '';
 
       const basePrompt = `You are a university professor designing an authoritative, rigorous academic exam.
 Exhaustively analyze all the provided study material, notes, and topics.
 Language: ${lang}.
-${topicFocus}
+${topicFocus}${weakFocus}
 CRITICAL RULES ON QUESTION COUNT & FULL CONCEPTUAL COVERAGE:
 1. STRICTLY NO FIXED QUESTION COUNT (NEVER FORCE 20 OR ANY FIXED ARBITRARY NUMBER):
    - Do NOT constrain the exam to an arbitrary number like 10, 15, or 20 questions.
@@ -942,9 +1071,7 @@ CRITICAL RULES ON QUESTION COUNT & FULL CONCEPTUAL COVERAGE:
    - Include a balanced mix of "multiple_choice" (4 distinct options: A, B, C, D with one unambiguously correct answer) and "open_ended" questions (testing analytical explanation, proofs, or problem solving).
    - Assign sequential integer "id" values starting at 1.`;
 
-      const fileParts = Array.isArray(files)
-        ? files.map((f: any) => getFilePart(f.base64, f.mimeType))
-        : [];
+      const fileParts = buildMediaParts(files, fileUris, getFilePart);
 
       const response = await generateFastContent({
         contents: [{ role: 'user', parts: [...fileParts, { text: basePrompt }] }],
@@ -979,26 +1106,26 @@ CRITICAL RULES ON QUESTION COUNT & FULL CONCEPTUAL COVERAGE:
     }
   });
 
-  // 4. Quiz Evaluation
+  // 4. Quiz Evaluation (upgraded to Gemini 4 Hydrogen + topic tagging for Weak-Spot Flywheel)
   app.post('/api/gemini/evaluate-quiz', async (req: Request, res: Response) => {
     try {
-      const { files = [], questions = [], answers = {}, language = 'en' } = req.body || {};
+      const { files = [], fileUris = [], questions = [], answers = {}, language = 'en' } = req.body || {};
       const lang = language === 'it' ? 'ITALIANO' : 'ENGLISH';
 
-      const prompt = `Grade this university exam objectively on a scale of 0 to 30.
+      const prompt = `Grade this university exam objectively on a scale of 0 to 30 (use 31 only for truly exceptional 30 e Lode mastery).
 Feedback Language: ${lang}.
-Provide constructive, encouraging, yet rigorous academic feedback for every question.
+Provide constructive, encouraging, yet rigorous academic feedback for EVERY question ID in the list, including a short "topic" label (2-5 words) naming the concept tested.
 
 Questions: ${JSON.stringify(questions)}
 Student Answers: ${JSON.stringify(answers)}`;
 
-      const fileParts = Array.isArray(files)
-        ? files.map((f: any) => getFilePart(f.base64, f.mimeType))
-        : [];
+      const fileParts = buildMediaParts(files, fileUris, getFilePart);
 
       const response = await generateFastContent({
         contents: [{ role: 'user', parts: [...fileParts, { text: prompt }] }],
+        preferHighReasoning: true,
         config: {
+          maxOutputTokens: 16384,
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -1014,6 +1141,7 @@ Student Answers: ${JSON.stringify(answers)}`;
                     isCorrect: { type: Type.BOOLEAN },
                     feedback: { type: Type.STRING },
                     correctAnswer: { type: Type.STRING },
+                    topic: { type: Type.STRING },
                   },
                   required: ['questionId', 'isCorrect', 'feedback'],
                 },
@@ -1036,13 +1164,15 @@ Student Answers: ${JSON.stringify(answers)}`;
     }
   });
 
-  // Helper to build Chat payload
+  // Helper to build Chat payload (preserves Turn 2+ PDFs, Vault fileUris, Study DNA & Flashcards summary!)
   function buildChatRequest(body: any) {
     const {
       history = [],
       message = '',
       contextData,
       currentAttachments = [],
+      vaultFiles = [], // [{ uri, mimeType, fileName }] or [{ base64, mimeType, fileName }]
+      previousInteractionId,
       language = 'en',
       localDate,
     } = body || {};
@@ -1051,10 +1181,20 @@ Student Answers: ${JSON.stringify(answers)}`;
       ? localDate
       : formatLocalDate(new Date());
 
-    // Keep context concise for lower token latency
     const compactContext = contextData
       ? {
           currentDate: today,
+          studyDNA: contextData.dna
+            ? {
+                chronotype: contextData.dna.chronotype,
+                learningStyle: contextData.dna.learningStyle,
+                burnoutRisk: contextData.dna.burnoutRisk,
+                burnoutScore: contextData.dna.burnoutScore,
+                energy: contextData.dna.metrics?.energy,
+                memoryHealth: contextData.dna.memoryHealth,
+              }
+            : undefined,
+          flashcards: contextData.decksSummary || undefined,
           tasks: Array.isArray(contextData.tasks)
             ? contextData.tasks.filter((t: any) => !t.completed).slice(0, 25).map((t: any) => ({
                 title: t.title,
@@ -1084,34 +1224,54 @@ Student Answers: ${JSON.stringify(answers)}`;
       if (text) parts.push({ text });
       if (Array.isArray(attachments)) {
         attachments.forEach((att: any) => {
-          if (!att?.data) return;
-          if (isTextBasedFile(att.mimeType)) {
-            parts.push({ text: `[FILE]:\n${base64ToString(att.data).substring(0, 20000)}` });
+          if (!att) return;
+          if (att.geminiFileUri || att.uri) {
+            parts.push({ fileData: { fileUri: att.geminiFileUri || att.uri, mimeType: att.mimeType || 'application/pdf' } });
+            return;
+          }
+          if (!att.data && !att.base64) return;
+          const b64 = att.data || att.base64;
+          if (isTextBasedFile(att.mimeType || 'text/plain')) {
+            parts.push({ text: `[FILE ${att.fileName || ''}]:\n${base64ToString(b64).substring(0, 30000)}` });
           } else {
-            parts.push({ inlineData: { mimeType: att.mimeType, data: att.data } });
+            parts.push({ inlineData: { mimeType: att.mimeType, data: b64 } });
           }
         });
       }
       return parts;
     };
 
-    const optimizedHistory = (Array.isArray(history) ? history : [])
-      .slice(-6)
-      .map((h: any) => ({ role: h.role, parts: constructParts(h.text, undefined) }))
+    // Preserve active documents from earlier turns so Turn 2+ Chat with PDF NEVER forgets the PDF!
+    const historyArr = Array.isArray(history) ? history : [];
+    const recentHistory = historyArr.slice(-8);
+    const optimizedHistory = recentHistory
+      .map((h: any) => {
+        // Keep fileUri or inline data for the most recent 2 attachment-bearing turns
+        const usableAtts = Array.isArray(h.attachments)
+          ? h.attachments.filter((a: any) => a && (a.geminiFileUri || a.uri || (a.data && a.data.length > 0)))
+          : [];
+        return { role: h.role, parts: constructParts(h.text, usableAtts.length > 0 ? usableAtts : undefined) };
+      })
       .filter((h: any) => h.parts.length > 0);
 
-    const userParts = constructParts(message, currentAttachments);
+    const vaultParts = constructParts(undefined, Array.isArray(vaultFiles) ? vaultFiles : []);
+    const userParts = [...vaultParts, ...constructParts(message, currentAttachments)];
     const contents = [...optimizedHistory, { role: 'user', parts: userParts.length > 0 ? userParts : [{ text: '...' }] }];
     const responseLang = language === 'it' ? 'Italian' : 'English';
 
     const hasAttachments =
+      vaultParts.length > 0 ||
       (Array.isArray(currentAttachments) && currentAttachments.length > 0) ||
-      (Array.isArray(history) && history.some((h: any) => h.attachments && h.attachments.length > 0));
+      optimizedHistory.some((h: any) => h.parts.some((p: any) => p.inlineData || p.fileData || (p.text && p.text.startsWith('[FILE'))));
 
     const calendarRef = buildUpcomingCalendarReference(today);
 
     let systemInstruction = `Role: Senior Academic Tutor & Operational Study Planner for MindFlow. Language: ${responseLang}. Be clear, direct, structured, and fast to read. Use Markdown & Mermaid for diagrams.
 Context: ${JSON.stringify(compactContext)}
+
+ADAPTIVE COACHING RULES:
+- Use the student's Study DNA (chronotype, burnoutRisk, energy, memoryHealth) and flashcards summary when giving study advice or building schedules! If burnoutRisk is High/Critical, recommend shorter active-recall blocks and recovery breaks instead of cramming.
+- When answering from attached PDFs/documents, cite exact sections or page numbers like [p. 14] whenever possible.
 
 REFERENCE CALENDAR (Use these EXACT YYYY-MM-DD dates when scheduling):
 ${calendarRef}
@@ -1128,7 +1288,7 @@ When asked to test, quiz, or examine the user on a topic or subject:
 - Dynamically formulate all the questions necessary to evaluate every single core concept, definition, theorem, mechanism, and edge case of that topic.
 
 OPERATIONAL QUICK ACTIONS (mindflow-actions):
-Whenever the user asks you to add tasks, schedule activities, create a study/revision plan, add an exam/test, or create a project (e.g., "aggiungi 3 attività...", "crea un piano di ripasso per l'esame di Storia", "pianifica la settimana"):
+Whenever the user asks you to add tasks, schedule activities, create a study/revision plan, add an exam/test, create a project, or schedule focus sessions:
 1. First write a clear, helpful response explaining your suggested plan.
 2. At the very end of your response, include ONE fenced JSON block tagged \`mindflow-actions\` so the user can approve and add everything to MindFlow with one click:
 \`\`\`mindflow-actions
@@ -1142,21 +1302,52 @@ Whenever the user asks you to add tasks, schedule activities, create a study/rev
   ],
   "projects": [
     { "title": "Project title", "deadline": "YYYY-MM-DD", "subtasks": ["Step 1", "Step 2"] }
+  ],
+  "sessions": [
+    { "title": "Focused revision block", "date": "YYYY-MM-DD", "durationMinutes": 30, "method": "Feynman" }
   ]
 }
 \`\`\`
 Rules for \`mindflow-actions\`:
-- ONLY include this block when the user explicitly asks to create, schedule, plan, or add tasks/exams/projects (do NOT emit it for normal explanations or Q&A).
+- ONLY include this block when the user explicitly asks to create, schedule, plan, or add tasks/exams/projects/sessions.
 - Omit empty arrays or leave them as []. Use exact YYYY-MM-DD dates from the Reference Calendar above. Priority must be "low", "medium", or "high". Output strictly valid JSON inside the block.`;
 
     if (hasAttachments) {
-      systemInstruction += `\n\nTASK: The user has provided document(s). Answer their questions based PRIMARILY on these documents. Cite sections if applicable. If the answer is not in the documents, state that clearly.`;
+      systemInstruction += `\n\nTASK: The user has provided document(s). Answer their questions based PRIMARILY on these documents. Cite sections/page numbers if applicable. If the answer is not in the documents, state that clearly.`;
     }
 
-    return { contents, systemInstruction };
+    // Build Interactions API input array for stateful turns
+    const interactionInput: any[] = [];
+    if (message) interactionInput.push({ type: 'text', text: message });
+    const allNewAtts = [...(Array.isArray(vaultFiles) ? vaultFiles : []), ...(Array.isArray(currentAttachments) ? currentAttachments : [])];
+    for (const att of allNewAtts) {
+      if (!att) continue;
+      const uri = att.geminiFileUri || att.uri;
+      const mime = att.mimeType || 'application/pdf';
+      if (uri) {
+        const mediaType = mime.startsWith('image/') ? 'image' : mime.startsWith('audio/') ? 'audio' : 'document';
+        interactionInput.push({ type: mediaType, uri, mime_type: mime });
+      } else if (att.data || att.base64) {
+        const b64 = att.data || att.base64;
+        if (isTextBasedFile(mime)) {
+          interactionInput.push({ type: 'text', text: `[FILE ${att.fileName || ''}]:\n${base64ToString(b64).substring(0, 30000)}` });
+        } else {
+          const mediaType = mime.startsWith('image/') ? 'image' : mime.startsWith('audio/') ? 'audio' : 'document';
+          interactionInput.push({ type: mediaType, data: b64, mime_type: mime });
+        }
+      }
+    }
+
+    return {
+      contents,
+      systemInstruction,
+      hasAttachments,
+      previousInteractionId: typeof previousInteractionId === 'string' && previousInteractionId.trim() ? previousInteractionId.trim() : undefined,
+      interactionInput,
+    };
   }
 
-  // 5. Streaming Chat endpoint (SSE for instant first-token latency)
+  // 5. Streaming Chat endpoint (Stateful Interactions API with graceful generateContentStream fallback)
   app.post('/api/gemini/chat/stream', async (req: Request, res: Response) => {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
@@ -1165,13 +1356,55 @@ Rules for \`mindflow-actions\`:
     res.flushHeaders?.();
 
     let streamedAny = false;
+    let clientClosed = false;
+    req.on('close', () => {
+      clientClosed = true;
+    });
 
     try {
-      const { contents, systemInstruction } = buildChatRequest(req.body);
-      const models = [LITE_MODEL, PRIMARY_MODEL];
+      const { contents, systemInstruction, hasAttachments, previousInteractionId, interactionInput } = buildChatRequest(req.body);
       const ai = getClient();
+      const preferredModel = hasAttachments ? PRIMARY_MODEL : LITE_MODEL;
 
+      // Tier 1: Modern Stateful Gemini Interactions API (preserves full conversation & PDFs server-side via previous_interaction_id!)
+      if (interactionInput.length > 0 && typeof (ai as any).interactions?.create === 'function') {
+        try {
+          const interactionStream: any = await (ai as any).interactions.create({
+            model: preferredModel,
+            input: interactionInput,
+            system_instruction: systemInstruction,
+            ...(previousInteractionId ? { previous_interaction_id: previousInteractionId } : {}),
+            stream: true,
+          });
+
+          let newInteractionId: string | undefined;
+          for await (const event of interactionStream) {
+            if (clientClosed) break;
+            if (event?.event_type === 'interaction.created' && event?.interaction?.id) {
+              newInteractionId = event.interaction.id;
+            } else if (event?.event_type === 'interaction.completed' && event?.interaction?.id) {
+              newInteractionId = event.interaction.id;
+            } else if (event?.event_type === 'step.delta' && event?.delta?.type === 'text' && event?.delta?.text) {
+              streamedAny = true;
+              res.write(`data: ${JSON.stringify({ text: event.delta.text })}\n\n`);
+            }
+          }
+
+          if (streamedAny && !clientClosed) {
+            res.write(`data: ${JSON.stringify({ done: true, interactionId: newInteractionId })}\n\n`);
+            res.end();
+            return;
+          }
+        } catch (interErr: any) {
+          if (streamedAny) throw interErr;
+          console.warn('[Chat Stream] Interactions API fallback to generateContentStream:', interErr?.message || interErr);
+        }
+      }
+
+      // Tier 2: generateContentStream fallback (with preserved PDF attachments across turns!)
+      const models = hasAttachments ? [PRIMARY_MODEL, LITE_MODEL] : [LITE_MODEL, PRIMARY_MODEL];
       for (let i = 0; i < models.length; i++) {
+        if (clientClosed) return;
         const model = models[i];
         const config: Record<string, any> = { systemInstruction };
         if (model === PRIMARY_MODEL) {
@@ -1186,6 +1419,7 @@ Rules for \`mindflow-actions\`:
           });
 
           for await (const chunk of stream) {
+            if (clientClosed) break;
             const textChunk = chunk.text || '';
             if (textChunk) {
               streamedAny = true;
@@ -1193,8 +1427,10 @@ Rules for \`mindflow-actions\`:
             }
           }
 
-          res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
-          res.end();
+          if (!clientClosed) {
+            res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+            res.end();
+          }
           return;
         } catch (err: any) {
           if (streamedAny || i === models.length - 1) {
@@ -1203,18 +1439,21 @@ Rules for \`mindflow-actions\`:
         }
       }
     } catch (err: any) {
-      const mapped = mapApiError(err);
-      res.write(`data: ${JSON.stringify({ error: mapped.message })}\n\n`);
-      res.end();
+      if (!clientClosed) {
+        const mapped = mapApiError(err);
+        res.write(`data: ${JSON.stringify({ error: mapped.message })}\n\n`);
+        res.end();
+      }
     }
   });
 
   // 6. Non-streaming Chat endpoint (fallback)
   app.post('/api/gemini/chat', async (req: Request, res: Response) => {
     try {
-      const { contents, systemInstruction } = buildChatRequest(req.body);
+      const { contents, systemInstruction, hasAttachments } = buildChatRequest(req.body);
       const response = await generateFastContent({
         contents,
+        preferHighReasoning: hasAttachments,
         config: { systemInstruction },
       });
       res.json({ text: response.text || '' });
@@ -1393,22 +1632,26 @@ Respond in English using clean Markdown with these sections:
 3. **Key Study Takeaways** (definitions, formulas, or essential concepts)
 4. **3 Active Recall Questions** to test comprehension of the video.`;
 
-      // Tier 1 (FASTEST, ~3-5s): Server-side YouTube transcript + fast Gemini model
-      const subData = await fetchYoutubeTranscriptServer(videoId, language);
-      if (subData && subData.transcript.length > 40) {
-        const transcriptPrompt = `${prompt}\n\n${subData.title ? `Video Title: ${subData.title}\n` : ''}[TRANSCRIPT START]\n${subData.transcript.slice(0, 45000)}\n[TRANSCRIPT END]`;
-        const response = await withTimeout(
-          generateFastContent({
-            contents: [{ role: 'user', parts: [{ text: transcriptPrompt }] }],
-          }),
-          25000,
-          'YouTube transcript analysis'
-        );
-        if (response?.text?.trim()) {
-          const payload = { text: response.text.trim(), videoId, title: subData.title, method: 'transcript' };
-          setCached(cacheKey, payload, 600000);
-          return res.json(payload);
+      // Tier 1 (FASTEST, ~3-5s): Server-side YouTube transcript + fast Gemini model (with safe fallback to Tier 2!)
+      try {
+        const subData = await fetchYoutubeTranscriptServer(videoId, language);
+        if (subData && subData.transcript.length > 40) {
+          const transcriptPrompt = `${prompt}\n\n${subData.title ? `Video Title: ${subData.title}\n` : ''}[TRANSCRIPT START]\n${subData.transcript.slice(0, 45000)}\n[TRANSCRIPT END]`;
+          const response = await withTimeout(
+            generateFastContent({
+              contents: [{ role: 'user', parts: [{ text: transcriptPrompt }] }],
+            }),
+            25000,
+            'YouTube transcript analysis'
+          );
+          if (response?.text?.trim()) {
+            const payload = { text: response.text.trim(), videoId, title: subData.title, method: 'transcript' };
+            setCached(cacheKey, payload, 600000);
+            return res.json(payload);
+          }
         }
+      } catch (tier1Err: any) {
+        console.warn('[YouTube] Tier 1 transcript analysis failed, falling through to Tier 2:', tier1Err?.message || tier1Err);
       }
 
       // Tier 2 (Fallback for videos without captions): Gemini generateContent with fileData.fileUri + 35s timeout
@@ -1511,7 +1754,7 @@ Respond in English using clean Markdown with these sections:
     return store[key] || null;
   };
 
-  const setSyncedRecord = async (email: string, passwordHash: string, bundle: any): Promise<void> => {
+  const setSyncedRecord = async (email: string, passwordHash: string, bundle: any): Promise<{ ok: boolean; error?: string }> => {
     const key = email.trim().toLowerCase();
     if (useServerSupabase) {
       try {
@@ -1528,14 +1771,19 @@ Respond in English using clean Markdown with these sections:
             updated_at: bundle.updatedAt || Date.now(),
           }),
         });
-        if (resp.ok) return;
-      } catch (e) {
-        console.warn('[Sync] Supabase write failed, falling back to local file:', e);
+        if (resp.ok) return { ok: true };
+        const errText = await resp.text().catch(() => '');
+        console.error(`[Sync] Supabase write failed (HTTP ${resp.status}):`, errText.slice(0, 200));
+        return { ok: false, error: `Supabase HTTP ${resp.status}: ${errText.slice(0, 120)}` };
+      } catch (e: any) {
+        console.error('[Sync] Supabase network error:', e?.message || e);
+        return { ok: false, error: e?.message || 'Supabase network error' };
       }
     }
     const store = readLocalSyncStore();
     store[key] = { passwordHash, bundle };
     writeLocalSyncStore(store);
+    return { ok: true };
   };
 
   const getLanUrls = (): string[] => {
@@ -1551,13 +1799,29 @@ Respond in English using clean Markdown with these sections:
     return Array.from(new Set(urls));
   };
 
-  app.get('/api/sync/status', (_req: Request, res: Response) => {
-    const store = readLocalSyncStore();
+  app.get('/api/sync/status', async (_req: Request, res: Response) => {
+    let syncedAccounts = 0;
+    if (useServerSupabase) {
+      try {
+        const resp = await fetch(`${serverSupabaseUrl}/rest/v1/mindflow_sync?select=email`, {
+          headers: buildServerSupabaseHeaders(),
+        });
+        if (resp.ok) {
+          const rows: any = await resp.json();
+          syncedAccounts = Array.isArray(rows) ? rows.length : 0;
+        }
+      } catch {
+        // fallback 0
+      }
+    } else {
+      const store = readLocalSyncStore();
+      syncedAccounts = Object.keys(store).length;
+    }
     res.json({
       ok: true,
       backend: useServerSupabase ? 'supabase' : 'local-server',
       lanUrls: getLanUrls(),
-      syncedAccounts: Object.keys(store).length,
+      syncedAccounts,
     });
   });
 
@@ -1589,7 +1853,7 @@ Respond in English using clean Markdown with these sections:
 
   app.post('/api/sync/push', async (req: Request, res: Response) => {
     try {
-      const { email, passwordHash, bundle } = req.body || {};
+      const { email, passwordHash, bundle, baseServerUpdatedAt } = req.body || {};
       if (!email || !passwordHash || !bundle) {
         return res.status(400).json({ error: 'Invalid sync payload.' });
       }
@@ -1601,11 +1865,51 @@ Respond in English using clean Markdown with these sections:
           return res.status(401).json({ error: 'Unauthorized sync update.' });
         }
       }
-      await setSyncedRecord(email, passwordHash, bundle);
-      res.json({ ok: true, backend: useServerSupabase ? 'supabase' : 'local-server', updatedAt: bundle.updatedAt || Date.now() });
+
+      // Optimistic concurrency guard: prevent blind overwrite if another device pushed newer changes
+      const remoteUpdatedAt = Number(existing?.bundle?.updatedAt || 0);
+      if (
+        existing &&
+        typeof baseServerUpdatedAt === 'number' &&
+        baseServerUpdatedAt > 0 &&
+        remoteUpdatedAt > baseServerUpdatedAt + 1000
+      ) {
+        return res.status(409).json({
+          conflict: true,
+          backend: useServerSupabase ? 'supabase' : 'local-server',
+          updatedAt: remoteUpdatedAt,
+          bundle: existing.bundle,
+        });
+      }
+
+      // Assign server-side monotonic timestamp so client clock skew cannot break sync
+      const serverTs = Math.max(Date.now(), remoteUpdatedAt + 1, Number(bundle.updatedAt || 0));
+      const stampedBundle = { ...bundle, updatedAt: serverTs };
+      const writeResult = await setSyncedRecord(email, passwordHash, stampedBundle);
+      if (!writeResult.ok) {
+        return res.status(502).json({
+          ok: false,
+          backend: useServerSupabase ? 'supabase' : 'local-server',
+          error: writeResult.error || 'Cloud sync write failed.',
+        });
+      }
+      res.json({ ok: true, backend: useServerSupabase ? 'supabase' : 'local-server', updatedAt: serverTs });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Sync push failed.' });
     }
+  });
+
+  // Register Next-Gen Gemini AI Routes (Files API, TTS 3.8, Podcast, Transcribe 3.5, Oral Exam, Semantic Grade, Occlusion, Syllabus Plan, Deep Research)
+  registerNextGenAIRoutes(app, {
+    getClient,
+    generateFastContent,
+    getFilePart,
+    parseJSON,
+    mapApiError,
+    buildUpcomingCalendarReference,
+    formatLocalDate,
+    primaryModel: PRIMARY_MODEL,
+    liteModel: LITE_MODEL,
   });
 
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -1631,12 +1935,25 @@ Respond in English using clean Markdown with these sections:
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(__dirname, 'dist');
-    app.use(express.static(distPath));
+    app.use(
+      express.static(distPath, {
+        setHeaders(res, filePath) {
+          if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (filePath.includes(`${path.sep}Sounds${path.sep}`) || filePath.includes(`${path.sep}icons${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=604800');
+          } else if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('/{*splat}', (_req: Request, res: Response) => {
       const indexFile = path.join(distPath, 'index.html');
       if (!fs.existsSync(indexFile)) {
         return res.status(503).send('App build not found. Run npm run build first.');
       }
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(indexFile);
     });
   }

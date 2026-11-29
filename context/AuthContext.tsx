@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { User } from '../types';
 import { dbService } from '../services/DatabaseService';
 import { syncService, SyncUserRecord, countBundleItems, mergeUserBundles } from '../services/SyncService';
@@ -41,39 +41,56 @@ function recordToUser(userRecord: { id: string; name: string; email: string; xp:
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
+  const userRef = useRef<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
 
   const refreshUserFromDb = useCallback(() => {
     const activeId = localStorage.getItem(SESSION_KEY);
     if (!activeId) return;
     const rec = dbService.getUserById(activeId);
-    if (rec) setUser(recordToUser(rec));
+    if (rec) {
+      const next = recordToUser(rec);
+      userRef.current = next;
+      setUser(next);
+    }
   }, []);
 
   const applySyncedUser = useCallback((record: SyncUserRecord) => {
     localStorage.setItem(SESSION_KEY, record.id);
-    setUser(recordToUser(record));
+    const next = recordToUser(record);
+    userRef.current = next;
+    setUser(next);
   }, []);
 
-  // Load initial user on mount
+  // Hydrate IndexedDB first (breaks 5 MB localStorage cap), then load active user
   useEffect(() => {
+    let cancelled = false;
     const loadUser = async () => {
       try {
+        await dbService.initFromIndexedDB();
+        if (cancelled) return;
         const activeId = localStorage.getItem(SESSION_KEY);
         if (activeId) {
           const userRecord = dbService.getUserById(activeId);
           if (userRecord) {
-            setUser(recordToUser(userRecord));
+            const loaded = recordToUser(userRecord);
+            userRef.current = loaded;
+            setUser(loaded);
           }
         }
       } catch (e) {
         console.error('Auth Load Error', e);
       } finally {
-        setIsLoading(false);
+        if (!cancelled) setIsLoading(false);
       }
     };
 
     loadUser();
+    return () => { cancelled = true; };
   }, []);
 
   const authenticate = async (
@@ -88,19 +105,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (isRegister) {
       if (existingLocal) {
         if (existingLocal.password === password) {
-          setUser(recordToUser(existingLocal));
+          const u = recordToUser(existingLocal);
+          userRef.current = u;
+          setUser(u);
           localStorage.setItem(SESSION_KEY, existingLocal.id);
           return null;
         }
         return 'Account already exists. Please login.';
       }
 
-      // Check remote server / Supabase before creating duplicate account on a second device!
       const remoteCheck = await syncService.remoteAuth(cleanEmail, password);
       if (remoteCheck.found) {
         if (remoteCheck.authorized && remoteCheck.bundle) {
           const imported = dbService.importUserBundle(remoteCheck.bundle);
-          setUser(recordToUser(imported));
+          const u = recordToUser(imported);
+          userRef.current = u;
+          setUser(u);
           localStorage.setItem(SESSION_KEY, imported.id);
           return null;
         }
@@ -108,61 +128,72 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       const newRecord = dbService.createUser(cleanEmail, password, name?.trim() || 'Student');
-      setUser(recordToUser(newRecord));
+      const u = recordToUser(newRecord);
+      userRef.current = u;
+      setUser(u);
       localStorage.setItem(SESSION_KEY, newRecord.id);
 
-      // Push new account immediately to sync server / cloud
       const bundle = dbService.exportUserBundle(newRecord.id);
       if (bundle) {
         syncService.pushBundle(bundle).catch(() => {});
       }
       return null;
     } else {
-      // Login: try local first, then check remote server / Supabase (fixes phone login!)
       if (existingLocal) {
         if (existingLocal.password !== password) {
-          // Verify if password was updated on another synced device
           const remoteCheck = await syncService.remoteAuth(cleanEmail, password);
           if (remoteCheck.found && remoteCheck.authorized && remoteCheck.bundle) {
             const imported = dbService.importUserBundle(remoteCheck.bundle);
-            setUser(recordToUser(imported));
+            const u = recordToUser(imported);
+            userRef.current = u;
+            setUser(u);
             localStorage.setItem(SESSION_KEY, imported.id);
             return null;
           }
           return 'Incorrect password.';
         }
 
-        // Pull / merge remote data safely before finishing login
+        // Pull / merge remote data safely without overwriting offline local edits
         const remoteBundle = await syncService.pullBundle(cleanEmail, password);
         if (remoteBundle) {
           const localBundle = dbService.exportUserBundle(existingLocal.id);
           const localTs = Number(localStorage.getItem(`mindflow_sync_ts_${existingLocal.id}`) || '0');
-          if (localTs === 0 && localBundle && countBundleItems(localBundle) > 0 && countBundleItems(remoteBundle) > 0) {
+          const localEditAt = Number(localStorage.getItem(`mindflow_local_edit_${existingLocal.id}`) || '0');
+          const hasOfflineEdits = localEditAt > localTs;
+
+          if (localBundle && ((localTs === 0 && countBundleItems(localBundle) > 0 && countBundleItems(remoteBundle) > 0) || hasOfflineEdits)) {
             const merged = mergeUserBundles(localBundle, remoteBundle);
             const imported = dbService.importUserBundle(merged);
             localStorage.setItem(`mindflow_sync_ts_${imported.id}`, String(merged.updatedAt));
-            syncService.pushBundle(merged).catch(() => {});
-            setUser(recordToUser(imported));
+            localStorage.setItem(`mindflow_local_edit_${imported.id}`, String(merged.updatedAt));
+            syncService.pushBundle(merged, remoteBundle.updatedAt).catch(() => {});
+            const u = recordToUser(imported);
+            userRef.current = u;
+            setUser(u);
             localStorage.setItem(SESSION_KEY, imported.id);
             return null;
-          } else if (remoteBundle.updatedAt > localTs && (countBundleItems(remoteBundle) > 0 || countBundleItems(localBundle) === 0)) {
+          } else if (remoteBundle.updatedAt > localTs && (countBundleItems(remoteBundle) > 0 || !localBundle || countBundleItems(localBundle) === 0)) {
             const imported = dbService.importUserBundle(remoteBundle);
             localStorage.setItem(`mindflow_sync_ts_${imported.id}`, String(remoteBundle.updatedAt));
-            setUser(recordToUser(imported));
+            localStorage.setItem(`mindflow_local_edit_${imported.id}`, String(remoteBundle.updatedAt));
+            const u = recordToUser(imported);
+            userRef.current = u;
+            setUser(u);
             localStorage.setItem(SESSION_KEY, imported.id);
             return null;
           }
         }
 
-        setUser(recordToUser(existingLocal));
+        const u = recordToUser(existingLocal);
+        userRef.current = u;
+        setUser(u);
         localStorage.setItem(SESSION_KEY, existingLocal.id);
         return null;
       }
 
-      // Not in this device's localStorage (e.g., logging in from phone!) -> check server / Supabase!
       const remoteCheck = await syncService.remoteAuth(cleanEmail, password);
       if (remoteCheck.serverOutdated) {
-        return 'Il server MindFlow sul Mac va riavviato per attivare la sincronizzazione. Riavvia mindflow.sh (o npm run dev) sul Mac e riprova.';
+        return 'Il server MindFlow va riavviato per attivare la sincronizzazione. Riavvia il server e riprova.';
       }
       if (remoteCheck.found) {
         if (!remoteCheck.authorized) {
@@ -170,74 +201,81 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
         if (remoteCheck.bundle) {
           const imported = dbService.importUserBundle(remoteCheck.bundle);
-          localStorage.setItem(`mindflow_sync_ts_${imported.id}`, String(remoteCheck.bundle.updatedAt || Date.now()));
-          setUser(recordToUser(imported));
+          const ts = remoteCheck.bundle.updatedAt || Date.now();
+          localStorage.setItem(`mindflow_sync_ts_${imported.id}`, String(ts));
+          localStorage.setItem(`mindflow_local_edit_${imported.id}`, String(ts));
+          const u = recordToUser(imported);
+          userRef.current = u;
+          setUser(u);
           localStorage.setItem(SESSION_KEY, imported.id);
           return null;
         }
       }
 
-      return 'Account non trovato sul server. Apri prima MindFlow sul Mac (dove sei già loggato) e ricarica la pagina per caricare l’account, poi riprova qui.';
+      return 'Account non trovato sul server. Assicurati di aver sincronizzato prima dal dispositivo principale o registrati qui.';
     }
   };
 
   const logout = () => {
+    userRef.current = null;
     setUser(null);
     localStorage.removeItem(SESSION_KEY);
   };
 
+  // Pure state updates + side-effects outside setUser updater (React StrictMode safe)
   const updateUserStats = useCallback((addedXp: number, newBadgeIds: string[] = []) => {
-    setUser(prev => {
-      if (!prev) return null;
-      const newXp = prev.xp + addedXp;
-      const newLevel = Math.floor(newXp / 1000) + 1;
+    const prev = userRef.current;
+    if (!prev) return;
+    const newXp = prev.xp + addedXp;
+    const newLevel = Math.floor(newXp / 1000) + 1;
 
-      const currentBadgeIds = new Set(prev.badges.map(b => b.id));
-      const badgesToAdd = newBadgeIds
-        .filter(id => !currentBadgeIds.has(id))
-        .map(id => ({
-          id,
-          name: 'Achievement Unlocked',
-          description: 'New badge earned',
-          icon: '🏆',
-          unlockedAt: new Date().toISOString(),
-        }));
+    const currentBadgeIds = new Set(prev.badges.map(b => b.id));
+    const badgesToAdd = newBadgeIds
+      .filter(id => !currentBadgeIds.has(id))
+      .map(id => ({
+        id,
+        name: 'Achievement Unlocked',
+        description: 'New badge earned',
+        icon: '🏆',
+        unlockedAt: new Date().toISOString(),
+      }));
 
-      const updatedUser = {
-        ...prev,
-        xp: newXp,
-        level: newLevel,
-        badges: [...prev.badges, ...badgesToAdd],
-      };
+    if (addedXp === 0 && badgesToAdd.length === 0) return;
 
-      dbService.updateUser(updatedUser);
-      return updatedUser;
-    });
+    const updatedUser: User = {
+      ...prev,
+      xp: newXp,
+      level: newLevel,
+      badges: [...prev.badges, ...badgesToAdd],
+    };
+
+    userRef.current = updatedUser;
+    setUser(updatedUser);
+    dbService.updateUser(updatedUser);
   }, []);
 
   const updateUserAvatar = useCallback((avatar: string) => {
-    setUser(prev => {
-      if (!prev) return null;
-      const updated = { ...prev, avatar };
-      dbService.updateUser(updated);
-      return updated;
-    });
+    const prev = userRef.current;
+    if (!prev) return;
+    const updated: User = { ...prev, avatar };
+    userRef.current = updated;
+    setUser(updated);
+    dbService.updateUser(updated);
   }, []);
 
   const updateUserName = useCallback((name: string) => {
     const trimmed = name.trim();
-    if (!trimmed) return;
-    setUser(prev => {
-      if (!prev) return null;
-      const updated = { ...prev, name: trimmed };
-      dbService.updateUser(updated);
-      return updated;
-    });
+    const prev = userRef.current;
+    if (!trimmed || !prev) return;
+    const updated: User = { ...prev, name: trimmed };
+    userRef.current = updated;
+    setUser(updated);
+    dbService.updateUser(updated);
   }, []);
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-[#0b0b0b] flex items-center justify-center">
+      <div className="min-h-screen bg-[var(--bg-main)] flex items-center justify-center">
         <Loader2 className="animate-spin text-violet-500" size={32} />
       </div>
     );

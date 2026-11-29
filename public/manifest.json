@@ -1,32 +1,55 @@
 {
+  "id": "/",
   "name": "MindFlow — Second Brain OS",
   "short_name": "MindFlow",
-  "description": "AI-powered study companion with Focus Timer, Ambient Mixer, SM-2 Flashcards, AI Coach and Graduation Simulator.",
+  "description": "AI-powered study companion with Focus Timer, Ambient Mixer, FSRS-5 Flashcards, Oral Exams, Knowledge Vault, AI Coach and Graduation Simulator.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "orientation": "portrait-primary",
   "background_color": "#0b0b0b",
-  "theme_color": "#8b5cf6",
+  "theme_color": "#0b0b0b",
   "categories": ["education", "productivity"],
   "icons": [
     {
       "src": "/icons/icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
     },
     {
       "src": "/icons/icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     },
     {
       "src": "/icons/icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Attività di Oggi",
+      "short_name": "Oggi",
+      "url": "/tasks"
+    },
+    {
+      "name": "Studio Attivo & Flashcard",
+      "short_name": "Flashcard",
+      "url": "/cards"
+    },
+    {
+      "name": "AI Coach",
+      "short_name": "AI Coach",
+      "url": "/chat"
     }
   ]
 }

@@ -17,12 +17,18 @@ export const translations = {
         ]
     },
     nav: {
+      home: "Home",
+      overview: "Overview",
       brainstorm: "Brainstorm",
       tasks: "Tasks",
       projects: "Projects",
       calendar: "Calendar",
+      vault: "Vault",
       aiCoach: "AI Coach",
+      chat: "AI Coach",
       cardStudy: "Active Study",
+      cards: "Flashcards",
+      activeSession: "Study Session",
       stats: "Stats",
       settings: "Settings",
       logout: "Log Out",
@@ -44,6 +50,7 @@ export const translations = {
       rename: "Rename",
       save: "Save",
       cancel: "Cancel",
+      close: "Close",
       confirm: "Confirm",
       back: "Back",
       days: "Days",
@@ -612,7 +619,8 @@ export const translations = {
         cozyRain: "Rain & Fire",
         deepForest: "Deep Forest",
         nightFocus: "Night Focus",
-        oceanStudy: "Ocean Rain"
+        oceanStudy: "Ocean Rain",
+        deepAlpha: "Alpha Rain"
       },
       people: "People Talking",
       rainWindow: "Rain on Window",
@@ -628,7 +636,11 @@ export const translations = {
       fire: "Fireplace",
       space: "Space",
       waves: "Waves",
-      electric: "Electric Hum"
+      electric: "Electric Hum",
+      whiteNoise: "White Noise",
+      pinkNoise: "Pink Noise",
+      binauralAlpha: "Alpha 10Hz",
+      binauralBeta: "Beta 16Hz"
     },
     auth: {
       welcome: "MindFlow",
@@ -739,12 +751,18 @@ export const translations = {
         ]
     },
     nav: {
+      home: "Home",
+      overview: "Panoramica",
       brainstorm: "Brainstorming",
       tasks: "Attività",
       projects: "Progetti",
       calendar: "Calendario",
+      vault: "Vault",
       aiCoach: "AI Coach",
+      chat: "AI Coach",
       cardStudy: "Studio Attivo",
+      cards: "Flashcard",
+      activeSession: "Sessione Studio",
       stats: "Statistiche",
       settings: "Impostazioni",
       logout: "Esci",
@@ -766,6 +784,7 @@ export const translations = {
       rename: "Rinomina",
       save: "Salva",
       cancel: "Annulla",
+      close: "Chiudi",
       confirm: "Conferma",
       back: "Indietro",
       days: "Giorni",
@@ -1334,7 +1353,8 @@ export const translations = {
         cozyRain: "Pioggia & Camino",
         deepForest: "Foresta Profonda",
         nightFocus: "Focus Notturno",
-        oceanStudy: "Oceano & Pioggia"
+        oceanStudy: "Oceano & Pioggia",
+        deepAlpha: "Alpha & Pioggia"
       },
       people: "Persone",
       rainWindow: "Pioggia Finestra",
@@ -1350,7 +1370,11 @@ export const translations = {
       fire: "Camino",
       space: "Spazio",
       waves: "Onde",
-      electric: "Suono Elettrico"
+      electric: "Suono Elettrico",
+      whiteNoise: "Bianco",
+      pinkNoise: "Rosa",
+      binauralAlpha: "Alpha 10Hz",
+      binauralBeta: "Beta 16Hz"
     },
     auth: {
       welcome: "MindFlow",

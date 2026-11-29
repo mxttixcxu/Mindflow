@@ -83,6 +83,17 @@ const UIOverlay: React.FC = () => {
                     <p className="text-xs text-[var(--text-main)]/90 leading-relaxed whitespace-pre-line break-words">
                       {toast.message}
                     </p>
+                    {toast.action && (
+                      <button
+                        onClick={() => {
+                          try { toast.action?.onClick(); } catch {}
+                          dismissToast(toast.id);
+                        }}
+                        className="mt-2 inline-flex items-center px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-bold transition-colors"
+                      >
+                        {toast.action.label}
+                      </button>
+                    )}
                   </div>
                   <button
                     onClick={() => dismissToast(toast.id)}

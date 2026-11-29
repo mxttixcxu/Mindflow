@@ -5,21 +5,13 @@ import { getAccentPalette } from '../utils/themeConfig';
 import { syncMediaSessionOnStateChange, clearMediaSessionTimer } from '../utils/liveActivity';
 import { Play, Pause, RotateCcw, Zap, Coffee, Brain, Hexagon, ChevronDown, ChevronUp, Volume2 } from 'lucide-react';
 
-/**
- * DynamicTimerIsland — MindFlow-Native Floating Timer Island (Zero-Lag)
- * - Coherent with MindFlow's Light/Dark theme and dynamic Accent Color.
- * - On desktop (md+): floats cleanly at top-center.
- * - On iPhone/mobile (< md): floats just above the bottom nav bar (never covers the
- *   iPhone notch or PageHeader, easy one-handed thumb tap).
- * - Syncs iOS Media Session ONLY on state transitions (play/pause/mode/sound) — zero per-second lag.
- */
 const DynamicTimerIsland: React.FC = () => {
   const { timer, toggleTimer, resetTimer, addMinutesToTimer, setTimerMode } = useTimer();
   const { t, settings, isFocusSessionActive, isSoundPlaying, setIsSoundMenuOpen, tasks } = useStudy();
   const [expanded, setExpanded] = useState(false);
 
   const accentPal = getAccentPalette(settings.accentColor);
-  const isLight = settings.theme === 'light';
+  const isLight = settings.theme === 'light' || settings.theme === 'sepia';
 
   const totalSeconds =
     (timer.mode === 'focus'
@@ -28,7 +20,8 @@ const DynamicTimerIsland: React.FC = () => {
       ? settings.shortBreakDuration
       : settings.longBreakDuration) * 60;
 
-  const effectiveTotal = Math.max(totalSeconds, timer.timeLeft);
+  // Uses plannedDurationSeconds so +5m extensions keep progress & pause visibility accurate!
+  const effectiveTotal = Math.max(timer.plannedDurationSeconds || totalSeconds, timer.timeLeft);
   const progressPct = effectiveTotal > 0
     ? Math.max(0, Math.min(100, ((effectiveTotal - timer.timeLeft) / effectiveTotal) * 100))
     : 0;
@@ -38,35 +31,23 @@ const DynamicTimerIsland: React.FC = () => {
   const formatted = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 
   const activeTaskTitle = useMemo(() => {
-    const first = tasks.find(tk => !tk.completed);
-    return first?.title;
-  }, [tasks]);
+    if (timer.activeTaskId) {
+      const linked = tasks.find(tk => tk.id === timer.activeTaskId);
+      if (linked) return linked.title;
+    }
+    return tasks.find(tk => !tk.completed)?.title;
+  }, [tasks, timer.activeTaskId]);
 
   const modeMeta = {
-    focus: {
-      label: t('focus.work') || 'Studio',
-      color: accentPal.primary,
-      icon: Zap,
-    },
-    shortBreak: {
-      label: t('focus.break') || 'Pausa',
-      color: '#10b981',
-      icon: Coffee,
-    },
-    longBreak: {
-      label: t('focus.longBreak') || 'Lunga',
-      color: '#3b82f6',
-      icon: Brain,
-    },
+    focus: { label: t('focus.work') || 'Studio', color: accentPal.primary, icon: Zap },
+    shortBreak: { label: t('focus.break') || 'Pausa', color: '#10b981', icon: Coffee },
+    longBreak: { label: t('focus.longBreak') || 'Lunga', color: '#3b82f6', icon: Brain },
   }[timer.mode];
 
   const ModeIcon = modeMeta.icon;
-
-  // Keep latest timeLeft in a ref so Media Session effect does NOT re-run every second!
   const timeLeftRef = useRef(timer.timeLeft);
   timeLeftRef.current = timer.timeLeft;
 
-  // Zero-lag Media Session sync: ONLY fires on play/pause/mode/ambient-sound state transitions
   useEffect(() => {
     if (!timer.isActive || !isSoundPlaying) {
       if (!isSoundPlaying) clearMediaSessionTimer();
@@ -82,25 +63,18 @@ const DynamicTimerIsland: React.FC = () => {
         timeLeft: timeLeftRef.current,
       },
       {
-        onPlay: () => {
-          if (!timer.isActive) toggleTimer();
-        },
-        onPause: () => {
-          if (timer.isActive) toggleTimer();
-        },
+        onPlay: () => { if (!timer.isActive) toggleTimer(); },
+        onPause: () => { if (timer.isActive) toggleTimer(); },
         onStop: () => resetTimer(),
       }
     );
   }, [timer.isActive, timer.mode, isSoundPlaying, modeMeta.label, activeTaskTitle, effectiveTotal, toggleTimer, resetTimer]);
 
-  // Collapse cleanly if GlobalTimer or FocusSession opens
   useEffect(() => {
-    if (timer.isVisible || isFocusSessionActive) {
-      setExpanded(false);
-    }
+    if (timer.isVisible || isFocusSessionActive) setExpanded(false);
   }, [timer.isVisible, isFocusSessionActive]);
 
-  const isMidSession = timer.timeLeft > 0 && timer.timeLeft < totalSeconds;
+  const isMidSession = timer.timeLeft > 0 && (timer.timeLeft < effectiveTotal || effectiveTotal > totalSeconds);
   const shouldShowPill = (timer.isActive || isMidSession) && !timer.isVisible && !isFocusSessionActive;
 
   if (!shouldShowPill) return null;
@@ -111,7 +85,6 @@ const DynamicTimerIsland: React.FC = () => {
 
   return createPortal(
     <>
-      {/* Subtle tap-outside scrim when expanded */}
       {expanded && (
         <div
           onClick={() => setExpanded(false)}
@@ -122,9 +95,7 @@ const DynamicTimerIsland: React.FC = () => {
       <div className="fixed bottom-[calc(4.85rem+env(safe-area-inset-bottom))] md:bottom-auto md:top-3 inset-x-0 z-[109] flex justify-center px-4 pointer-events-none">
         <div
           className={`pointer-events-auto transform-gpu bg-[var(--bg-card)]/95 text-[var(--text-main)] backdrop-blur-md border transition-[transform,opacity] duration-200 overflow-hidden ${
-            expanded
-              ? 'w-full max-w-[356px] rounded-3xl shadow-2xl'
-              : 'rounded-full shadow-lg'
+            expanded ? 'w-full max-w-[356px] rounded-3xl shadow-2xl' : 'rounded-full shadow-lg'
           }`}
           style={{
             borderColor: timer.isActive ? `${modeMeta.color}55` : 'var(--border)',
@@ -136,15 +107,13 @@ const DynamicTimerIsland: React.FC = () => {
           }}
         >
           {!expanded ? (
-            /* COMPACT MINDFLOW ISLAND PILL */
             <div className="flex items-center gap-2 pl-2 pr-2 py-1.5">
               <button
                 type="button"
                 onClick={() => setExpanded(true)}
                 className="flex items-center gap-2.5 pl-1 pr-2 py-0.5 rounded-full active:scale-[0.98] transition-transform"
-                aria-label="Espandi MindFlow Timer"
+                aria-label={t('nav.timer')}
               >
-                {/* MindFlow Circular Progress Badge */}
                 <div className="relative w-6 h-6 flex items-center justify-center shrink-0">
                   <svg className="w-6 h-6 -rotate-90" viewBox="0 0 22 22">
                     <circle cx="11" cy="11" r={ringR} fill="none" stroke="var(--border)" strokeWidth="2.2" />
@@ -175,7 +144,6 @@ const DynamicTimerIsland: React.FC = () => {
                 </span>
               </button>
 
-              {/* Direct one-tap Play/Pause button right on the pill */}
               <button
                 type="button"
                 onClick={toggleTimer}
@@ -186,17 +154,11 @@ const DynamicTimerIsland: React.FC = () => {
                 }}
                 aria-label={timer.isActive ? t('focus.pause') : t('focus.start')}
               >
-                {timer.isActive ? (
-                  <Pause size={12} fill="currentColor" />
-                ) : (
-                  <Play size={12} fill="currentColor" className="ml-0.5" />
-                )}
+                {timer.isActive ? <Pause size={12} fill="currentColor" /> : <Play size={12} fill="currentColor" className="ml-0.5" />}
               </button>
             </div>
           ) : (
-            /* EXPANDED MINDFLOW ISLAND CARD */
             <div className="p-4 space-y-3.5 animate-fade-in">
-              {/* Top Row: MindFlow Brand + Mode + Collapse */}
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div
@@ -214,7 +176,7 @@ const DynamicTimerIsland: React.FC = () => {
                       <span className="text-[11px] font-bold uppercase tracking-wider" style={{ color: modeMeta.color }}>
                         {modeMeta.label}
                       </span>
-                      <span className="text-[10px] font-mono text-[var(--text-muted)]">· MindFlow</span>
+                      <span className="text-[10px] font-mono text-[var(--text-muted)]">· {timer.cycleCount || 1}/4</span>
                     </div>
                     {activeTaskTitle && (
                       <div className="text-xs text-[var(--text-muted)] truncate max-w-[210px]">{activeTaskTitle}</div>
@@ -226,14 +188,13 @@ const DynamicTimerIsland: React.FC = () => {
                   type="button"
                   onClick={() => setExpanded(false)}
                   className="p-1.5 rounded-full bg-[var(--bg-input)] border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text-main)] transition-colors shrink-0"
-                  aria-label="Comprimi"
+                  aria-label={t('common.close')}
                 >
                   <ChevronDown size={15} className="md:hidden" />
                   <ChevronUp size={15} className="hidden md:block" />
                 </button>
               </div>
 
-              {/* Center Row: Crisp Mono Timer + Quick Controls */}
               <div className="flex items-center justify-between gap-3">
                 <div
                   className="font-mono text-4xl font-bold tracking-tight tabular-nums"
@@ -276,7 +237,6 @@ const DynamicTimerIsland: React.FC = () => {
                 </div>
               </div>
 
-              {/* Thin Accent Progress Track */}
               <div className="h-1.5 w-full rounded-full bg-[var(--bg-input)] overflow-hidden">
                 <div
                   className="h-full rounded-full transition-[width] duration-300"
@@ -284,16 +244,13 @@ const DynamicTimerIsland: React.FC = () => {
                 />
               </div>
 
-              {/* Bottom Row: Segmented Mode Switch + Ambient Sounds Shortcut */}
               <div className="flex items-center justify-between gap-2 pt-0.5">
                 <div className="flex items-center gap-1 bg-[var(--bg-input)] p-1 rounded-xl border border-[var(--border)] flex-1">
-                  {(
-                    [
-                      { id: 'focus', label: t('focus.work') },
-                      { id: 'shortBreak', label: t('focus.break') },
-                      { id: 'longBreak', label: t('focus.longBreak') },
-                    ] as const
-                  ).map(m => (
+                  {([
+                    { id: 'focus', label: t('focus.work') },
+                    { id: 'shortBreak', label: t('focus.break') },
+                    { id: 'longBreak', label: t('focus.longBreak') },
+                  ] as const).map(m => (
                     <button
                       key={m.id}
                       type="button"
@@ -311,10 +268,7 @@ const DynamicTimerIsland: React.FC = () => {
 
                 <button
                   type="button"
-                  onClick={() => {
-                    setExpanded(false);
-                    setIsSoundMenuOpen(true);
-                  }}
+                  onClick={() => { setExpanded(false); setIsSoundMenuOpen(true); }}
                   className={`p-2 rounded-xl border transition-colors shrink-0 ${
                     isSoundPlaying
                       ? 'bg-emerald-500/15 text-emerald-500 border-emerald-500/30'

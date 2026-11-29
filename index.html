@@ -2,10 +2,10 @@
 <html lang="it">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>MindFlow</title>
-    <meta name="description" content="An AI-powered study companion implementing Retrospective Revision, SM-2 Flashcards and Visual Process Mapping methodologies." />
-    <meta name="theme-color" content="#8b5cf6" />
+    <meta name="description" content="An AI-powered study companion implementing Retrospective Revision, FSRS-5 Flashcards, Oral Exams and Visual Process Mapping methodologies." />
+    <meta name="theme-color" content="#0b0b0b" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -14,34 +14,59 @@
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
     <meta property="og:title" content="MindFlow" />
-    <meta property="og:description" content="An AI-powered study companion implementing Retrospective Revision, SM-2 Flashcards and Visual Process Mapping methodologies." />
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI+WdtXRGWt2kTvGFasHpSy3SV" crossorigin="anonymous">
+    <meta property="og:description" content="An AI-powered study companion implementing Retrospective Revision, FSRS-5 Flashcards, Oral Exams and Visual Process Mapping methodologies." />
     <style>
       :root {
-        /* Default Dark Mode */
+        /* Default Dark Mode (WCAG AA muted text contrast >= 5.5:1) */
         --bg-main: #0b0b0b;
         --bg-card: #161616;
         --bg-input: #111111;
         --bg-hover: #1f1f1f;
-        --border: #222222;
-        --text-main: #e1e1e1;
-        --text-muted: #666666;
+        --border: #262626;
+        --text-main: #eaeaea;
+        --text-muted: #94a3b8;
         --text-inv: #000000;
         --accent: #8b5cf6;
-        --accent-glow: rgba(139, 92, 246, 0.1);
+        --accent-glow: rgba(139, 92, 246, 0.12);
       }
-    
+
       body.light-mode {
-        --bg-main: #f0f9ff;
+        --bg-main: #f4f7fb;
         --bg-card: #ffffff;
         --bg-input: #f1f5f9;
         --bg-hover: #e2e8f0;
         --border: #cbd5e1;
         --text-main: #0f172a;
-        --text-muted: #64748b;
+        --text-muted: #475569;
         --text-inv: #ffffff;
         --accent: #8b5cf6;
         --accent-glow: rgba(139, 92, 246, 0.1);
+      }
+
+      body.oled-mode {
+        --bg-main: #000000;
+        --bg-card: #0a0a0c;
+        --bg-input: #050507;
+        --bg-hover: #141418;
+        --border: #1e1e24;
+        --text-main: #f3f4f6;
+        --text-muted: #9ca3af;
+        --text-inv: #000000;
+        --accent: #8b5cf6;
+        --accent-glow: rgba(139, 92, 246, 0.16);
+      }
+
+      body.sepia-mode {
+        --bg-main: #f5efe0;
+        --bg-card: #fbf7ec;
+        --bg-input: #eee5d0;
+        --bg-hover: #e5d9be;
+        --border: #d6c7a9;
+        --text-main: #2e261b;
+        --text-muted: #6c5d47;
+        --text-inv: #ffffff;
+        --accent: #8b5cf6;
+        --accent-glow: rgba(139, 92, 246, 0.12);
       }
     </style>
   </head>
