@@ -202,6 +202,32 @@ const CardStudy = () => {
   const expandFileInputRef = useRef<HTMLInputElement>(null);
   const quizStartTimeRef = useRef<number | null>(null);
   const handledRouteKeyRef = useRef<string>('');
+  const activeGenAbortRef = useRef<AbortController | null>(null);
+  const [loadingElapsedSec, setLoadingElapsedSec] = useState(0);
+
+  useEffect(() => {
+    if (!isLoading) {
+      setLoadingElapsedSec(0);
+      return;
+    }
+    setLoadingElapsedSec(0);
+    const id = setInterval(() => setLoadingElapsedSec(s => s + 1), 1000);
+    return () => clearInterval(id);
+  }, [isLoading]);
+
+  useEffect(() => {
+    return () => {
+      activeGenAbortRef.current?.abort();
+    };
+  }, []);
+
+  const handleCancelActiveGeneration = () => {
+    activeGenAbortRef.current?.abort();
+    activeGenAbortRef.current = null;
+    setIsLoading(false);
+    setGenProgress(null);
+    showToast(isIt ? 'Generazione annullata.' : 'Generation cancelled.', 'info');
+  };
 
   const realTests = useMemo(() => tests.filter(item => item.type !== 'simulation'), [tests]);
 
@@ -604,12 +630,16 @@ const CardStudy = () => {
 
   // --- AI FLASHCARD GENERATION (FSRS-5 + Cloze + Vault) ---
   const handleGenerateFlashcards = async () => {
+    activeGenAbortRef.current?.abort();
+    const controller = new AbortController();
+    activeGenAbortRef.current = controller;
     setIsLoading(true);
     setLoadingText(t('cardStudy.generating'));
     setGenProgress(null);
     setError(null);
     try {
       const { inlineFiles, fileUris } = await resolveAllMaterialForAI();
+      if (controller.signal.aborted) return;
       if (inlineFiles.length === 0 && fileUris.length === 0 && !topicFocus.trim() && !textNotes.trim()) {
         throw new Error(isIt ? 'Inserisci un argomento o seleziona dei file.' : 'Please provide a topic or files.');
       }
@@ -618,9 +648,10 @@ const CardStudy = () => {
         inlineFiles,
         settings.language,
         topicFocus || textNotes,
-        { coverageDepth, cardStyle, fileUris },
+        { coverageDepth, cardStyle, fileUris, signal: controller.signal },
         (progress) => setGenProgress(progress)
       );
+      if (controller.signal.aborted) return;
       if (generated.length === 0) throw new Error(isIt ? 'Nessuna flashcard generata.' : 'No flashcards generated.');
 
       const deckTitle = topicFocus.trim() || selectedVaultDocs[0]?.title || uploadedFiles[0]?.name.replace(/\.[^/.]+$/, '') || 'AI Study Deck';
@@ -643,10 +674,14 @@ const CardStudy = () => {
       updateUserStats(15, ['flashcard_fanatic']);
       showToast(`${t('cardStudy.deckSavedToLibrary')} "${deckTitle}" (${flashcardItems.length})`, 'success');
     } catch (err: any) {
+      if (controller.signal.aborted || err?.name === 'AbortError') return;
       setError(err.message || 'Failed to generate.');
     } finally {
-      setIsLoading(false);
-      setGenProgress(null);
+      if (activeGenAbortRef.current === controller) {
+        activeGenAbortRef.current = null;
+        setIsLoading(false);
+        setGenProgress(null);
+      }
     }
   };
 
@@ -656,6 +691,9 @@ const CardStudy = () => {
     filesOverride?: { base64?: string; uri?: string; mimeType: string; name: string }[],
     vaultDocsOverride?: VaultDocument[]
   ) => {
+    activeGenAbortRef.current?.abort();
+    const controller = new AbortController();
+    activeGenAbortRef.current = controller;
     const topicHint = [targetDeck.title, targetDeck.subject].filter(Boolean).join(' — ');
     setIsLoading(true);
     setLoadingText(t('cardStudy.expandDeckTitle'));
@@ -680,14 +718,16 @@ const CardStudy = () => {
           else if (resolved.inlineFile) inlineFiles.push({ base64: resolved.inlineFile.data, mimeType: resolved.inlineFile.mimeType });
         }
       }
+      if (controller.signal.aborted) return;
 
       const { cards: newGenerated } = await generateFlashcardsStream(
         inlineFiles,
         settings.language,
         topicHint,
-        { coverageDepth: 'exhaustive', existingFronts: targetDeck.cards.map(c => c.front), fileUris },
+        { coverageDepth: 'exhaustive', existingFronts: targetDeck.cards.map(c => c.front), fileUris, signal: controller.signal },
         (progress) => setGenProgress(progress)
       );
+      if (controller.signal.aborted) return;
 
       if (newGenerated.length === 0) {
         showToast(t('cardStudy.noMissingCardsFound'), 'info');
@@ -698,10 +738,14 @@ const CardStudy = () => {
       }
       setMode('deck_editor');
     } catch (err: any) {
+      if (controller.signal.aborted || err?.name === 'AbortError') return;
       showToast(err.message || 'Failed to generate missing cards.', 'error');
     } finally {
-      setIsLoading(false);
-      setGenProgress(null);
+      if (activeGenAbortRef.current === controller) {
+        activeGenAbortRef.current = null;
+        setIsLoading(false);
+        setGenProgress(null);
+      }
     }
   };
 
@@ -908,6 +952,9 @@ const CardStudy = () => {
 
   // --- QUIZ GENERATION & EVALUATION (Standard OR Similar/Clone Exam + Weak-Spot Flywheel) ---
   const handleGenerateQuiz = async (modeOverride: WrittenExamMode = 'standard') => {
+    activeGenAbortRef.current?.abort();
+    const controller = new AbortController();
+    activeGenAbortRef.current = controller;
     setWrittenExamMode(modeOverride);
     setIsLoading(true);
     setLoadingText(
@@ -918,6 +965,7 @@ const CardStudy = () => {
     setError(null);
     try {
       const { inlineFiles, fileUris } = await resolveAllMaterialForAI();
+      if (controller.signal.aborted) return;
       if (inlineFiles.length === 0 && fileUris.length === 0 && !topicFocus.trim() && !textNotes.trim()) {
         throw new Error(isIt ? 'Inserisci un argomento o carica dei file.' : 'Please provide a topic or upload files.');
       }
@@ -937,7 +985,9 @@ const CardStudy = () => {
         fileUris,
         examMode: modeOverride,
         difficulty: cloneDifficulty,
+        signal: controller.signal,
       });
+      if (controller.signal.aborted) return;
       if (newQuestions.length === 0) throw new Error(isIt ? 'Nessuna domanda generata.' : 'Could not generate quiz.');
       setQuestions(newQuestions);
       setUserAnswers({});
@@ -946,9 +996,13 @@ const CardStudy = () => {
       quizStartTimeRef.current = Date.now();
       setMode('quiz_taking');
     } catch (err: any) {
+      if (controller.signal.aborted || err?.name === 'AbortError') return;
       setError(err.message || 'Failed to generate.');
     } finally {
-      setIsLoading(false);
+      if (activeGenAbortRef.current === controller) {
+        activeGenAbortRef.current = null;
+        setIsLoading(false);
+      }
     }
   };
 
@@ -1246,6 +1300,18 @@ const CardStudy = () => {
             </div>
           </div>
         )}
+        <div className="mt-6 flex items-center gap-3">
+          <span className="text-[11px] font-mono text-[var(--text-muted)]">
+            {Math.floor(loadingElapsedSec / 60)}:{String(loadingElapsedSec % 60).padStart(2, '0')}
+          </span>
+          <button
+            type="button"
+            onClick={handleCancelActiveGeneration}
+            className="px-3.5 py-1.5 rounded-xl bg-[var(--bg-card)] hover:bg-rose-500/10 border border-[var(--border)] hover:border-rose-500/40 text-xs font-bold text-[var(--text-muted)] hover:text-rose-500 flex items-center gap-1.5 transition-colors"
+          >
+            <X size={13} /> {t('cardStudy.cancel')}
+          </button>
+        </div>
       </div>
     );
   }

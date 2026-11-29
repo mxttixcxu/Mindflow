@@ -180,21 +180,52 @@ function buildUpcomingCalendarReference(referenceDateStr?: string): string {
   return lines.join('\n');
 }
 
+function combineAbortSignals(timeoutMs: number, externalSignal?: AbortSignal): {
+  signal: AbortSignal;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  const onExternalAbort = () => controller.abort(externalSignal?.reason);
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort(externalSignal.reason);
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  const timer = setTimeout(() => {
+    controller.abort(new Error(`AI request timed out after ${Math.round(timeoutMs / 1000)}s`));
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+    },
+  };
+}
+
 async function generateFastContent(
   params: {
     contents: any;
     config?: Record<string, any>;
     preferHighReasoning?: boolean;
+    timeoutMs?: number;
+    abortSignal?: AbortSignal;
   }
 ) {
   const ai = getClient();
   const models = params.preferHighReasoning
     ? [PRIMARY_MODEL, LITE_MODEL]
     : [LITE_MODEL, PRIMARY_MODEL];
+  const perAttemptTimeoutMs = params.timeoutMs ?? 95_000;
 
   let lastError: any;
 
   for (let i = 0; i < models.length; i++) {
+    if (params.abortSignal?.aborted) {
+      throw new Error('Request cancelled by client.');
+    }
     const model = models[i];
     const config = { ...(params.config || {}) };
 
@@ -205,6 +236,9 @@ async function generateFastContent(
       delete config.thinkingConfig;
     }
 
+    const { signal, cleanup } = combineAbortSignals(perAttemptTimeoutMs, params.abortSignal);
+    config.abortSignal = signal;
+
     try {
       return await ai.models.generateContent({
         model,
@@ -213,6 +247,9 @@ async function generateFastContent(
       });
     } catch (err: any) {
       lastError = err;
+      if (params.abortSignal?.aborted) {
+        throw err;
+      }
       const msg = String(err?.message || '').toLowerCase();
       const status = err?.status;
       // Do not retry on invalid API key or client bad request unless model issue
@@ -220,8 +257,11 @@ async function generateFastContent(
         throw err;
       }
       if (i < models.length - 1) {
+        console.warn(`[AI Fallback] ${model} failed (${err?.message || status}), falling back to ${models[i + 1]}`);
         continue;
       }
+    } finally {
+      cleanup();
     }
   }
 
@@ -526,12 +566,20 @@ ${String(input || '').trim() || '(Analyze the attached image/document and extrac
     contents: any;
     config?: Record<string, any>;
     preferHighReasoning?: boolean;
+    timeoutMs?: number;
+    abortSignal?: AbortSignal;
   }) {
     const delays = [2000, 4500];
     for (let attempt = 0; attempt <= delays.length; attempt++) {
+      if (params.abortSignal?.aborted) {
+        throw new Error('Request cancelled by client.');
+      }
       try {
         return await generateFastContent(params);
       } catch (err: any) {
+        if (params.abortSignal?.aborted) {
+          throw err;
+        }
         const status = err?.status;
         const msg = String(err?.message || '').toLowerCase();
         const isTransient = status === 429 || status === 503 || msg.includes('429') || msg.includes('quota') || msg.includes('overloaded');
@@ -636,6 +684,7 @@ ${String(input || '').trim() || '(Analyze the attached image/document and extrac
     cardStyle?: 'standard' | 'cloze';
     existingFronts?: string[];
     isAborted?: () => boolean;
+    abortSignal?: AbortSignal;
     onProgress?: (ev: FlashcardProgressEvent) => void;
   }): Promise<{
     cards: FlashcardItem[];
@@ -649,6 +698,7 @@ ${String(input || '').trim() || '(Analyze the attached image/document and extrac
       cardStyle = 'standard',
       existingFronts = [],
       isAborted,
+      abortSignal,
       onProgress,
     } = params;
     const lang = language === 'it' ? 'ITALIANO' : 'ENGLISH';
@@ -706,6 +756,8 @@ RULES:
       const response = await generateContentWithBackoff({
         contents: [{ role: 'user', parts: [...fileParts, { text: standardPrompt }] }],
         preferHighReasoning: true,
+        timeoutMs: 95_000,
+        abortSignal,
         config: {
           maxOutputTokens: 32768,
           responseMimeType: 'application/json',
@@ -774,8 +826,10 @@ Return strictly valid JSON matching the schema with an ordered list of sections 
       const outlineRes = await generateContentWithBackoff({
         contents: [{ role: 'user', parts: [...fileParts, { text: outlinePrompt }] }],
         preferHighReasoning: true,
+        timeoutMs: 75_000,
+        abortSignal,
         config: {
-          maxOutputTokens: 32768,
+          maxOutputTokens: 12288,
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -889,6 +943,8 @@ STRICT EXHAUSTIVENESS & QUALITY RULES:
           const response = await generateContentWithBackoff({
             contents: [{ role: 'user', parts: [...fileParts, { text: sectionPrompt }] }],
             preferHighReasoning: true,
+            timeoutMs: 110_000,
+            abortSignal,
             config: {
               maxOutputTokens: 65536,
               responseMimeType: 'application/json',
@@ -984,16 +1040,24 @@ STRICT EXHAUSTIVENESS & QUALITY RULES:
     res.flushHeaders?.();
 
     let clientClosed = false;
-    req.on('close', () => {
-      clientClosed = true;
+    const abortController = new AbortController();
+    // IMPORTANT: On POST requests with a body, Node emits req 'close' as soon as express.json()
+    // finishes reading the request stream — NOT when the client disconnects! Always check res 'close'
+    // before res.writableEnded to detect a genuine client disconnect.
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+        abortController.abort();
+      }
     });
 
     const keepalive = setInterval(() => {
-      if (clientClosed) return;
+      if (clientClosed || res.writableEnded) return;
       try {
         res.write(': keepalive\n\n');
       } catch {
         clientClosed = true;
+        abortController.abort();
       }
     }, 15000);
 
@@ -1016,28 +1080,33 @@ STRICT EXHAUSTIVENESS & QUALITY RULES:
         coverageDepth,
         cardStyle,
         existingFronts,
-        isAborted: () => clientClosed,
+        isAborted: () => clientClosed || abortController.signal.aborted,
+        abortSignal: abortController.signal,
         onProgress: (progress) => {
-          if (clientClosed) return;
+          if (clientClosed || res.writableEnded) return;
           try {
             res.write(`data: ${JSON.stringify({ type: 'progress', ...progress })}\n\n`);
           } catch {
             clientClosed = true;
+            abortController.abort();
           }
         },
       });
 
-      clearInterval(keepalive);
-      if (!clientClosed) {
+      if (!clientClosed && !res.writableEnded) {
         res.write(`data: ${JSON.stringify({ type: 'done', cards, meta })}\n\n`);
         res.end();
       }
     } catch (err: any) {
-      clearInterval(keepalive);
-      if (!clientClosed) {
+      if (!clientClosed && !res.writableEnded) {
         const mapped = mapApiError(err);
         res.write(`data: ${JSON.stringify({ type: 'error', error: mapped.message })}\n\n`);
         res.end();
+      }
+    } finally {
+      clearInterval(keepalive);
+      if (!res.writableEnded) {
+        try { res.end(); } catch {}
       }
     }
   });
@@ -1423,9 +1492,23 @@ Rules for \`mindflow-actions\`:
 
     let streamedAny = false;
     let clientClosed = false;
-    req.on('close', () => {
-      clientClosed = true;
+    const abortController = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+        abortController.abort();
+      }
     });
+
+    const keepalive = setInterval(() => {
+      if (clientClosed || res.writableEnded) return;
+      try {
+        res.write(': keepalive\n\n');
+      } catch {
+        clientClosed = true;
+        abortController.abort();
+      }
+    }, 15000);
 
     try {
       const { contents, systemInstruction, hasAttachments, previousInteractionId, interactionInput } = buildChatRequest(req.body);
@@ -1456,7 +1539,7 @@ Rules for \`mindflow-actions\`:
             }
           }
 
-          if (streamedAny && !clientClosed) {
+          if (streamedAny && !clientClosed && !res.writableEnded) {
             res.write(`data: ${JSON.stringify({ done: true, interactionId: newInteractionId })}\n\n`);
             res.end();
             return;
@@ -1472,7 +1555,10 @@ Rules for \`mindflow-actions\`:
       for (let i = 0; i < models.length; i++) {
         if (clientClosed) return;
         const model = models[i];
-        const config: Record<string, any> = { systemInstruction };
+        const config: Record<string, any> = {
+          systemInstruction,
+          abortSignal: abortController.signal,
+        };
         if (model === PRIMARY_MODEL) {
           config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
         }
@@ -1493,22 +1579,27 @@ Rules for \`mindflow-actions\`:
             }
           }
 
-          if (!clientClosed) {
+          if (!clientClosed && !res.writableEnded) {
             res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
             res.end();
           }
           return;
         } catch (err: any) {
-          if (streamedAny || i === models.length - 1) {
+          if (streamedAny || clientClosed || i === models.length - 1) {
             throw err;
           }
         }
       }
     } catch (err: any) {
-      if (!clientClosed) {
+      if (!clientClosed && !res.writableEnded) {
         const mapped = mapApiError(err);
         res.write(`data: ${JSON.stringify({ error: mapped.message })}\n\n`);
         res.end();
+      }
+    } finally {
+      clearInterval(keepalive);
+      if (!res.writableEnded) {
+        try { res.end(); } catch {}
       }
     }
   });

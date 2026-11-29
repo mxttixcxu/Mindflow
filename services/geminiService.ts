@@ -229,6 +229,7 @@ export const generateQuiz = async (
     fileUris?: { uri: string; mimeType: string }[];
     examMode?: WrittenExamMode;
     difficulty?: ExamDifficulty;
+    signal?: AbortSignal;
   }
 ): Promise<QuizQuestion[]> => {
   const result = await postJson<QuizQuestion[]>('/api/gemini/quiz', {
@@ -239,7 +240,7 @@ export const generateQuiz = async (
     weakTopics: context?.weakTopics,
     examMode: context?.examMode || 'standard',
     difficulty: context?.difficulty || 'same',
-  });
+  }, context?.signal);
   return Array.isArray(result) ? result : [];
 };
 
@@ -249,7 +250,8 @@ export const evaluateQuiz = async (
   answers: any,
   language: string = 'en',
   fileUris?: { uri: string; mimeType: string }[],
-  examMode: WrittenExamMode = 'standard'
+  examMode: WrittenExamMode = 'standard',
+  signal?: AbortSignal
 ): Promise<QuizEvaluation> => {
   const result = await postJson<QuizEvaluation>('/api/gemini/evaluate-quiz', {
     files,
@@ -258,7 +260,7 @@ export const evaluateQuiz = async (
     answers,
     language,
     examMode,
-  });
+  }, signal);
   return {
     score: typeof result.score === 'number' ? result.score : 0,
     overallFeedback: result.overallFeedback || 'Evaluation could not be fully generated.',
