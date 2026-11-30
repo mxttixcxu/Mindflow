@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useStudy, generateId } from '../context/StudyContext';
 import { useUI } from '../context/UIContext';
 import { uploadFileRawToGemini, uploadToGeminiFiles } from '../services/geminiService';
+import { syncService } from '../services/SyncService';
 import PageHeader from '../components/PageHeader';
 import { VaultDocument } from '../types';
 import {
@@ -28,6 +29,7 @@ const KnowledgeVault: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [uploading, setUploading] = useState(false);
   const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
 
   const realTests = useMemo(() => tests.filter(ex => ex.type !== 'simulation'), [tests]);
   const testMap = useMemo(() => new Map(realTests.map(ex => [ex.id, ex])), [realTests]);
@@ -41,9 +43,7 @@ const KnowledgeVault: React.FC = () => {
     });
   }, [vaultDocuments, selectedTestFilter, searchQuery]);
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
-    e.target.value = '';
+  const processUploadFiles = async (files: File[]) => {
     if (files.length === 0) return;
 
     setUploading(true);
@@ -60,25 +60,29 @@ const KnowledgeVault: React.FC = () => {
         const base64 = await fileToBase64(file);
         const cleanTitle = file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ');
         const linkedExam = uploadTestId ? testMap.get(uploadTestId) : undefined;
+        const docId = generateId();
 
-        let geminiFileUri: string | undefined;
-        let geminiFileExpiresAt: number | undefined;
-        try {
-          const uploaded = await uploadFileRawToGemini(file, { mimeType });
-          geminiFileUri = uploaded.uri;
-          geminiFileExpiresAt = uploaded.expiresAt;
-        } catch {
-          try {
-            const uploaded = await uploadToGeminiFiles(base64, mimeType, file.name);
-            geminiFileUri = uploaded.uri;
-            geminiFileExpiresAt = uploaded.expiresAt;
-          } catch {
-            // Local IndexedDB copy still works even offline; Gemini URI will refresh on first AI use
-          }
-        }
+        // Run Gemini Files API upload & Cloud Vault binary sync in parallel
+        const [geminiRes, cloudRes] = await Promise.all([
+          (async () => {
+            try {
+              return await uploadFileRawToGemini(file, { mimeType });
+            } catch {
+              if (file.size < 24 * 1024 * 1024) {
+                try {
+                  return await uploadToGeminiFiles(base64, mimeType, file.name);
+                } catch {
+                  return null;
+                }
+              }
+              return null;
+            }
+          })(),
+          syncService.uploadVaultBlobCloud(docId, file, mimeType, file.name).catch(() => null),
+        ]);
 
         const doc: VaultDocument = {
-          id: generateId(),
+          id: docId,
           title: cleanTitle,
           fileName: file.name,
           mimeType,
@@ -87,8 +91,9 @@ const KnowledgeVault: React.FC = () => {
           subject: linkedExam?.subject || linkedExam?.title,
           createdAt: Date.now(),
           updatedAt: Date.now(),
-          geminiFileUri,
-          geminiFileExpiresAt,
+          geminiFileUri: geminiRes?.uri,
+          geminiFileExpiresAt: geminiRes?.expiresAt,
+          cloudBlobPath: cloudRes || undefined,
         };
 
         await addVaultDocument(doc, base64);
@@ -109,10 +114,16 @@ const KnowledgeVault: React.FC = () => {
     }
   };
 
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    await processUploadFiles(files);
+  };
+
   const handleRefreshGeminiCache = async (doc: VaultDocument) => {
     setSyncingId(doc.id);
     try {
-      await resolveVaultDocumentForAI({ ...doc, geminiFileExpiresAt: 0 }, updateVaultDocument);
+      await resolveVaultDocumentForAI({ ...doc, geminiFileExpiresAt: 0 }, updateVaultDocument, { requireCacheRefresh: true });
       showToast(isIt ? 'Cache Gemini 48h aggiornata!' : 'Gemini 48h file cache refreshed!', 'success');
     } catch (err: any) {
       showToast(err?.message || 'Refresh failed', 'error');
@@ -147,19 +158,33 @@ const KnowledgeVault: React.FC = () => {
       />
 
       {/* Upload Dropzone Bar */}
-      <div className="bg-[var(--bg-card)] border border-[var(--border)] rounded-2xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-sm">
+      <div
+        onDragOver={e => { e.preventDefault(); setIsDragging(true); }}
+        onDragLeave={e => { if (e.currentTarget === e.target) setIsDragging(false); }}
+        onDrop={e => {
+          e.preventDefault();
+          setIsDragging(false);
+          const dropped = Array.from(e.dataTransfer.files || []);
+          void processUploadFiles(dropped);
+        }}
+        className={`bg-[var(--bg-card)] border-2 rounded-2xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-sm transition-colors ${
+          isDragging ? 'border-violet-500 bg-violet-500/5 border-dashed' : 'border-[var(--border)]'
+        }`}
+      >
         <div className="flex items-start gap-3">
           <div className="p-3 rounded-2xl bg-amber-500/15 text-amber-400 shrink-0">
             <Upload size={22} />
           </div>
           <div>
             <h2 className="text-sm font-bold text-[var(--text-main)]">
-              {isIt ? 'Aggiungi PDF, Slide, Immagini, Video o Audio al Vault' : 'Add PDFs, Slides, Images, Video or Audio to Vault'}
+              {isDragging
+                ? (isIt ? 'Rilascia qui i file per caricarli nel Vault' : 'Drop files here to upload to Vault')
+                : (isIt ? 'Aggiungi o trascina PDF, Slide, Immagini, Video o Audio' : 'Add or drop PDFs, Slides, Images, Video or Audio')}
             </h2>
             <p className="text-xs text-[var(--text-muted)] mt-0.5">
               {isIt
-                ? 'Archiviazione IndexedDB (fino a 40 MB/file) + Context Caching Gemini 48h automatico.'
-                : 'IndexedDB storage (up to 40 MB/file) + automatic 48h Gemini Files API caching.'}
+                ? 'Archiviazione IndexedDB + Cloud Vault sincronizzato (fino a 40 MB/file) + Cache Gemini 48h automatica.'
+                : 'IndexedDB + synced Cloud Vault storage (up to 40 MB/file) + automatic 48h Gemini Files caching.'}
             </p>
           </div>
         </div>

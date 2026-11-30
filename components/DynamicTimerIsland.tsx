@@ -11,7 +11,8 @@ const DynamicTimerIsland: React.FC = () => {
   const [expanded, setExpanded] = useState(false);
 
   const accentPal = getAccentPalette(settings.accentColor);
-  const isLight = settings.theme === 'light' || settings.theme === 'sepia';
+  const prefersDark = typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+  const isLight = settings.theme === 'light' || settings.theme === 'sepia' || (settings.theme === 'system' && !prefersDark);
 
   const totalSeconds =
     (timer.mode === 'focus'
@@ -31,11 +32,9 @@ const DynamicTimerIsland: React.FC = () => {
   const formatted = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 
   const activeTaskTitle = useMemo(() => {
-    if (timer.activeTaskId) {
-      const linked = tasks.find(tk => tk.id === timer.activeTaskId);
-      if (linked) return linked.title;
-    }
-    return tasks.find(tk => !tk.completed)?.title;
+    if (!timer.activeTaskId) return undefined;
+    const linked = tasks.find(tk => tk.id === timer.activeTaskId);
+    return linked?.title;
   }, [tasks, timer.activeTaskId]);
 
   const modeMeta = {
@@ -49,8 +48,8 @@ const DynamicTimerIsland: React.FC = () => {
   timeLeftRef.current = timer.timeLeft;
 
   useEffect(() => {
-    if (!timer.isActive || !isSoundPlaying) {
-      if (!isSoundPlaying) clearMediaSessionTimer();
+    if (!isSoundPlaying) {
+      clearMediaSessionTimer();
       return;
     }
 
@@ -107,11 +106,11 @@ const DynamicTimerIsland: React.FC = () => {
           }}
         >
           {!expanded ? (
-            <div className="flex items-center gap-2 pl-2 pr-2 py-1.5">
+            <div className="flex items-center gap-2 pl-2 pr-2 py-1.5 max-w-[calc(100vw-2rem)]">
               <button
                 type="button"
                 onClick={() => setExpanded(true)}
-                className="flex items-center gap-2.5 pl-1 pr-2 py-0.5 rounded-full active:scale-[0.98] transition-transform"
+                className="flex items-center gap-2.5 pl-1 pr-2 py-0.5 rounded-full active:scale-[0.98] transition-transform min-w-0 flex-1 overflow-hidden"
                 aria-label={t('nav.timer')}
               >
                 <div className="relative w-6 h-6 flex items-center justify-center shrink-0">

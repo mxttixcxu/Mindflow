@@ -3,6 +3,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
+import 'katex/dist/katex.min.css';
 import { Check, Copy, Loader2 } from 'lucide-react';
 
 // Lazy-load 2.8 MB Mermaid only when a ```mermaid block actually renders!
@@ -90,10 +91,30 @@ const CodeBlock = ({ inline, className, children, ...props }: any) => {
   }
 
   return (
-    <code className="font-mono text-[0.88em] bg-[var(--bg-input)] border border-[var(--border)] px-1.5 py-0.5 rounded text-violet-400 mx-0.5" {...props}>
+    <code className="font-mono text-[0.88em] bg-[var(--bg-input)] border border-[var(--border)] px-1.5 py-0.5 rounded text-violet-700 dark:text-violet-400 mx-0.5" {...props}>
       {children}
     </code>
   );
+};
+
+const REMARK_PLUGINS = [remarkGfm, remarkMath];
+const REHYPE_PLUGINS: any[] = [[rehypeKatex, { throwOnError: false, strict: false, errorColor: '#ef4444' }]];
+const MARKDOWN_COMPONENTS: any = {
+  code: CodeBlock,
+  p: ({ children }: any) => <p className="mb-2 last:mb-0 whitespace-pre-wrap">{children}</p>,
+  ul: ({ children }: any) => <ul className="list-disc pl-4 mb-2 space-y-1 ml-2 text-left">{children}</ul>,
+  ol: ({ children }: any) => <ol className="list-decimal pl-4 mb-2 space-y-1 ml-2 text-left">{children}</ol>,
+  li: ({ children }: any) => <li className="pl-1 marker:text-violet-500">{children}</li>,
+  h1: ({ children }: any) => <h1 className="text-xl font-bold mt-4 mb-2 text-[var(--text-main)] border-b border-[var(--border)] pb-1">{children}</h1>,
+  h2: ({ children }: any) => <h2 className="text-lg font-bold mt-3 mb-2 text-[var(--text-main)]">{children}</h2>,
+  h3: ({ children }: any) => <h3 className="text-base font-bold mt-2 mb-1 text-[var(--text-main)]">{children}</h3>,
+  blockquote: ({ children }: any) => <blockquote className="border-l-4 border-violet-500 pl-4 py-1 my-2 bg-violet-500/10 italic text-[var(--text-muted)] rounded-r text-left">{children}</blockquote>,
+  a: ({ href, children }: any) => <a href={href} target="_blank" rel="noopener noreferrer" className="text-blue-600 dark:text-blue-400 hover:underline hover:text-blue-500 dark:hover:text-blue-300">{children}</a>,
+  table: ({ children }: any) => <div className="overflow-x-auto my-2 rounded border border-[var(--border)]"><table className="min-w-full divide-y divide-[var(--border)]">{children}</table></div>,
+  thead: ({ children }: any) => <thead className="bg-[var(--bg-input)]">{children}</thead>,
+  th: ({ children }: any) => <th className="px-3 py-2 text-left text-xs font-medium text-[var(--text-muted)] uppercase tracking-wider">{children}</th>,
+  td: ({ children }: any) => <td className="px-3 py-2 whitespace-nowrap text-xs border-t border-[var(--border)]">{children}</td>,
+  img: ({ src, alt }: any) => <img src={src} alt={alt} className="max-w-full rounded-lg my-2 border border-[var(--border)]" />
 };
 
 interface RichTextProps {
@@ -101,7 +122,7 @@ interface RichTextProps {
   className?: string;
 }
 
-const RichText = ({ content, className = '' }: RichTextProps) => {
+const RichText = React.memo(({ content, className = '' }: RichTextProps) => {
   const safeContent = typeof content === 'string' ? content : String(content || '');
   // Allow callers (e.g. Flashcard Front) to pass larger text sizes like text-xl without text-sm overriding them
   const hasCustomSize = /\btext-(xs|sm|base|lg|xl|2xl|3xl)\b/.test(className);
@@ -110,31 +131,15 @@ const RichText = ({ content, className = '' }: RichTextProps) => {
     <RichTextErrorBoundary fallbackText={safeContent} resetKey={safeContent}>
       <div className={`markdown-content ${hasCustomSize ? '' : 'text-sm'} leading-relaxed text-[var(--text-main)] space-y-2 ${className}`}>
         <ReactMarkdown
-          remarkPlugins={[remarkGfm, remarkMath]}
-          rehypePlugins={[[rehypeKatex, { throwOnError: false, strict: false, errorColor: '#ef4444' }]]}
-          components={{
-            code: CodeBlock,
-            p: ({ children }) => <p className="mb-2 last:mb-0 whitespace-pre-wrap">{children}</p>,
-            ul: ({ children }) => <ul className="list-disc pl-4 mb-2 space-y-1 ml-2 text-left">{children}</ul>,
-            ol: ({ children }) => <ol className="list-decimal pl-4 mb-2 space-y-1 ml-2 text-left">{children}</ol>,
-            li: ({ children }) => <li className="pl-1 marker:text-violet-500">{children}</li>,
-            h1: ({ children }) => <h1 className="text-xl font-bold mt-4 mb-2 text-[var(--text-main)] border-b border-[var(--border)] pb-1">{children}</h1>,
-            h2: ({ children }) => <h2 className="text-lg font-bold mt-3 mb-2 text-[var(--text-main)]">{children}</h2>,
-            h3: ({ children }) => <h3 className="text-base font-bold mt-2 mb-1 text-[var(--text-main)]">{children}</h3>,
-            blockquote: ({ children }) => <blockquote className="border-l-4 border-violet-500 pl-4 py-1 my-2 bg-violet-500/10 italic text-[var(--text-muted)] rounded-r text-left">{children}</blockquote>,
-            a: ({ href, children }) => <a href={href} target="_blank" rel="noopener noreferrer" className="text-blue-400 hover:underline hover:text-blue-300">{children}</a>,
-            table: ({ children }) => <div className="overflow-x-auto my-2 rounded border border-[var(--border)]"><table className="min-w-full divide-y divide-[var(--border)]">{children}</table></div>,
-            thead: ({ children }) => <thead className="bg-[var(--bg-input)]">{children}</thead>,
-            th: ({ children }) => <th className="px-3 py-2 text-left text-xs font-medium text-[var(--text-muted)] uppercase tracking-wider">{children}</th>,
-            td: ({ children }) => <td className="px-3 py-2 whitespace-nowrap text-xs border-t border-[var(--border)]">{children}</td>,
-            img: ({ src, alt }) => <img src={src} alt={alt} className="max-w-full rounded-lg my-2 border border-[var(--border)]" />
-          }}
+          remarkPlugins={REMARK_PLUGINS}
+          rehypePlugins={REHYPE_PLUGINS}
+          components={MARKDOWN_COMPONENTS}
         >
           {safeContent}
         </ReactMarkdown>
       </div>
     </RichTextErrorBoundary>
   );
-};
+});
 
 export default RichText;

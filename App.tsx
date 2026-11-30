@@ -11,6 +11,7 @@ import FocusSessionOverlay from './components/FocusSessionOverlay';
 import LoadingScreen from './components/LoadingScreen';
 import ServerWakeBanner from './components/ServerWakeBanner';
 import CommandPalette from './components/CommandPalette';
+import ShortcutsModal from './components/ShortcutsModal';
 import { StudyProvider, useStudy } from './context/StudyContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { UIProvider } from './context/UIContext';
@@ -29,6 +30,69 @@ const Stats = lazy(() => import('./pages/Stats'));
 const ActiveSession = lazy(() => import('./pages/ActiveSession'));
 const Login = lazy(() => import('./pages/Login'));
 
+interface ErrorBoundaryState {
+  hasError: boolean;
+  message: string;
+}
+
+class RouteErrorBoundary extends React.Component<{ children: React.ReactNode }, ErrorBoundaryState> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    return {
+      hasError: true,
+      message: error?.message || 'Errore imprevisto nel caricamento della pagina.',
+    };
+  }
+
+  componentDidCatch(error: Error) {
+    console.error('[MindFlow ErrorBoundary]', error);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      const isChunkError = /dynamically imported module|Loading chunk|Failed to fetch/i.test(this.state.message);
+      return (
+        <div className="min-h-[60dvh] flex items-center justify-center p-6 text-center">
+          <div className="max-w-md w-full bg-[var(--bg-card)] border border-[var(--border)] rounded-2xl p-6 shadow-xl space-y-4">
+            <div className="text-2xl">⚠️</div>
+            <h2 className="text-base font-bold text-[var(--text-main)]">
+              {isChunkError
+                ? 'Connessione interrotta o aggiornamento disponibile'
+                : 'Qualcosa è andato storto'}
+            </h2>
+            <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+              {isChunkError
+                ? 'Non è stato possibile caricare questa sezione offline o dopo un aggiornamento dell’app. Ricarica per ripristinare.'
+                : this.state.message}
+            </p>
+            <div className="flex items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => this.setState({ hasError: false, message: '' })}
+                className="px-4 py-2 rounded-xl bg-[var(--bg-input)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-xs font-bold text-[var(--text-main)] transition-colors"
+              >
+                Riprova
+              </button>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold transition-colors"
+              >
+                Ricarica MindFlow
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 // Layout Component that Persists Sidebar (Desktop), Bottom Nav (Mobile) and Global Components
 const Layout = () => {
   const { user, isLoading } = useAuth();
@@ -44,9 +108,11 @@ const Layout = () => {
       <Sidebar isCollapsed={isFocusSessionActive} />
       <main className={`flex-1 min-w-0 w-full transition-all duration-300 relative pt-[env(safe-area-inset-top)] md:pt-0 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-0 ${isFocusSessionActive ? 'ml-0' : 'ml-0 md:ml-64'}`}>
         <FocusSessionOverlay />
-        <Suspense fallback={<LoadingScreen />}>
-          <Outlet />
-        </Suspense>
+        <RouteErrorBoundary>
+          <Suspense fallback={<LoadingScreen />}>
+            <Outlet />
+          </Suspense>
+        </RouteErrorBoundary>
         <DynamicTimerIsland />
         <GlobalTimer />
         <SettingsModal />
@@ -56,7 +122,7 @@ const Layout = () => {
   );
 };
 
-// Mount SoundScapes, CommandPalette, and WelcomeToast once globally when authenticated
+// Mount SoundScapes, CommandPalette, ShortcutsModal, and WelcomeToast once globally when authenticated
 const GlobalAuthenticatedChrome = () => {
   const { user } = useAuth();
   const { isFocusSessionActive } = useStudy();
@@ -65,6 +131,7 @@ const GlobalAuthenticatedChrome = () => {
     <>
       {!isFocusSessionActive && <WelcomeToast />}
       <CommandPalette />
+      <ShortcutsModal />
       <SoundScapes />
     </>
   );
@@ -89,33 +156,35 @@ const App = () => {
         <StudyProvider>
           <Router>
             <ServerWakeBanner />
-            <Suspense fallback={<LoadingScreen />}>
-              <Routes>
-                <Route path="/login" element={<AuthRoute><Login /></AuthRoute>} />
+            <RouteErrorBoundary>
+              <Suspense fallback={<LoadingScreen />}>
+                <Routes>
+                  <Route path="/login" element={<AuthRoute><Login /></AuthRoute>} />
 
-                {/* Main Application Routes wrapped in Persistent Layout */}
-                <Route element={<Layout />}>
-                  <Route path="/" element={<CommandCenter />} />
-                  <Route path="/brainstorm" element={<Brainstorm />} />
-                  <Route path="/tasks" element={<Tasks />} />
-                  <Route path="/overview" element={<TestsProjects />} />
-                  <Route path="/calendar" element={<CalendarPage />} />
-                  <Route path="/vault" element={<KnowledgeVault />} />
-                  <Route path="/chat" element={<Chat />} />
-                  <Route path="/cards" element={<CardStudy />} />
-                  <Route path="/stats" element={<Stats />} />
-                </Route>
+                  {/* Main Application Routes wrapped in Persistent Layout */}
+                  <Route element={<Layout />}>
+                    <Route path="/" element={<CommandCenter />} />
+                    <Route path="/brainstorm" element={<Brainstorm />} />
+                    <Route path="/tasks" element={<Tasks />} />
+                    <Route path="/overview" element={<TestsProjects />} />
+                    <Route path="/calendar" element={<CalendarPage />} />
+                    <Route path="/vault" element={<KnowledgeVault />} />
+                    <Route path="/chat" element={<Chat />} />
+                    <Route path="/cards" element={<CardStudy />} />
+                    <Route path="/stats" element={<Stats />} />
+                  </Route>
 
-                {/* Active Session is Standalone but needs Auth */}
-                <Route path="/session" element={
-                  <AuthWrapper>
-                    <ActiveSession />
-                  </AuthWrapper>
-                } />
+                  {/* Active Session is Standalone but needs Auth */}
+                  <Route path="/session" element={
+                    <AuthWrapper>
+                      <ActiveSession />
+                    </AuthWrapper>
+                  } />
 
-                <Route path="*" element={<Navigate to="/" replace />} />
-              </Routes>
-            </Suspense>
+                  <Route path="*" element={<Navigate to="/" replace />} />
+                </Routes>
+              </Suspense>
+            </RouteErrorBoundary>
             <GlobalAuthenticatedChrome />
             <UIOverlay />
           </Router>

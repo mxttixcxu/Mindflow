@@ -36,7 +36,7 @@ const TOAST_STYLES: Record<ToastType, { icon: React.ElementType; color: string; 
 const UIOverlay: React.FC = () => {
   const { toasts, dismissToast, activeConfirm, resolveConfirm } = useUI();
 
-  // Keyboard navigation for Confirm Modal (Esc = Cancel, Enter = Confirm)
+  // Keyboard navigation for Confirm Modal (Esc = Cancel, Enter = Confirm for non-destructive modals only)
   useEffect(() => {
     if (!activeConfirm) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -44,7 +44,7 @@ const UIOverlay: React.FC = () => {
         e.stopImmediatePropagation();
         e.preventDefault();
         resolveConfirm(false);
-      } else if (e.key === 'Enter') {
+      } else if (e.key === 'Enter' && activeConfirm.variant !== 'danger') {
         e.stopImmediatePropagation();
         e.preventDefault();
         resolveConfirm(true);
@@ -60,7 +60,7 @@ const UIOverlay: React.FC = () => {
       {toasts.length > 0 && (
         <div
           aria-live="polite"
-          className="fixed top-5 right-5 z-[200] flex flex-col gap-2.5 w-80 max-w-[calc(100vw-2.5rem)] pointer-events-none"
+          className="fixed top-[calc(1rem+env(safe-area-inset-top))] right-4 sm:right-5 z-[200] flex flex-col gap-2.5 w-80 max-w-[calc(100vw-2rem)] pointer-events-none"
         >
           {toasts.map(toast => {
             const cfg = TOAST_STYLES[toast.type];
@@ -150,13 +150,14 @@ const UIOverlay: React.FC = () => {
 
               <div className="flex items-center justify-end gap-2.5 mt-6">
                 <button
+                  autoFocus={activeConfirm.variant === 'danger'}
                   onClick={() => resolveConfirm(false)}
                   className="px-4 py-2 rounded-xl text-xs font-bold bg-[var(--bg-input)] hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-main)] border border-[var(--border)] transition-colors"
                 >
                   {activeConfirm.cancelLabel || 'Annulla'}
                 </button>
                 <button
-                  autoFocus
+                  autoFocus={activeConfirm.variant !== 'danger'}
                   onClick={() => resolveConfirm(true)}
                   className={`px-4 py-2 rounded-xl text-xs font-bold text-white transition-all shadow-lg ${
                     activeConfirm.variant === 'danger'

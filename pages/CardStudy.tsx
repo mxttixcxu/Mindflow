@@ -28,6 +28,7 @@ import {
   previewFSRSIntervals,
   computeExamCountdownBudget,
   hasClozeSyntax,
+  extractClozeAnswers,
   renderClozeFront,
   renderClozeRevealed,
   exportCardsToCSV,
@@ -118,6 +119,9 @@ const CardStudy = () => {
 
   // High-Yield Study Modes: Confidence, Type-Answer + AI Check, Image Occlusion Reveal, Commute Mode
   const [cardConfidence, setCardConfidence] = useState<ConfidenceLevel | null>(null);
+  const cardConfidenceRef = useRef<ConfidenceLevel | null>(null);
+  cardConfidenceRef.current = cardConfidence;
+  const ratingLockRef = useRef<number>(0);
   const [typeAnswerMode, setTypeAnswerMode] = useState(false);
   const [typedAnswer, setTypedAnswer] = useState('');
   const [semanticResult, setSemanticResult] = useState<{
@@ -328,18 +332,22 @@ const CardStudy = () => {
     } | null;
 
     if (!navState || handledRouteKeyRef.current === location.key) return;
-    handledRouteKeyRef.current = location.key;
 
     if (navState.startInterleaved) {
+      if (decks.length === 0) return;
+      handledRouteKeyRef.current = location.key;
       startInterleavedDueStudy();
       return;
     }
     if (navState.openDeckId) {
       const target = decks.find(d => d.id === navState.openDeckId);
-      if (target) startDeckStudy(target, target.cards.some(c => isCardDue(c, todayStr)));
+      if (!target) return;
+      handledRouteKeyRef.current = location.key;
+      startDeckStudy(target, target.cards.some(c => isCardDue(c, todayStr)));
       return;
     }
     if (navState.openOral) {
+      handledRouteKeyRef.current = location.key;
       setOralTopic(navState.testTitle || '');
       setOralTestId(navState.testId);
       setOralFiles(undefined);
@@ -349,30 +357,32 @@ const CardStudy = () => {
     }
     if (navState.vaultDocId) {
       const doc = vaultDocuments.find(v => v.id === navState.vaultDocId);
-      if (doc) {
-        setSelectedVaultDocs([doc]);
-        setTopicFocus(doc.title);
-        if (doc.testId) setGenLinkTestId(doc.testId);
-        if (navState.action === 'oral') {
-          resolveVaultDocumentForAI(doc, updateVaultDocument)
-            .then(resolved => {
-              setOralTopic(doc.title);
-              setOralTestId(doc.testId);
-              setOralFiles(resolved.inlineFile ? [{ base64: resolved.inlineFile.data, mimeType: resolved.inlineFile.mimeType, name: doc.title }] : undefined);
-              setOralFileUris(resolved.fileUri ? [{ uri: resolved.fileUri.uri, mimeType: resolved.fileUri.mimeType, name: doc.title }] : undefined);
-              setMode('oral_exam');
-            })
-            .catch(() => {
-              setOralTopic(doc.title);
-              setOralFiles(undefined);
-              setOralFileUris(undefined);
-              setMode('oral_exam');
-            });
-        } else {
-          setMode('selection');
-        }
+      if (!doc) return;
+      handledRouteKeyRef.current = location.key;
+      setSelectedVaultDocs([doc]);
+      setTopicFocus(doc.title);
+      if (doc.testId) setGenLinkTestId(doc.testId);
+      if (navState.action === 'oral') {
+        resolveVaultDocumentForAI(doc, updateVaultDocument)
+          .then(resolved => {
+            setOralTopic(doc.title);
+            setOralTestId(doc.testId);
+            setOralFiles(resolved.inlineFile ? [{ base64: resolved.inlineFile.data, mimeType: resolved.inlineFile.mimeType, name: doc.title }] : undefined);
+            setOralFileUris(resolved.fileUri ? [{ uri: resolved.fileUri.uri, mimeType: resolved.fileUri.mimeType, name: doc.title }] : undefined);
+            setMode('oral_exam');
+          })
+          .catch(() => {
+            setOralTopic(doc.title);
+            setOralFiles(undefined);
+            setOralFileUris(undefined);
+            setMode('oral_exam');
+          });
+      } else {
+        setMode('selection');
       }
+      return;
     }
+    handledRouteKeyRef.current = location.key;
   }, [location.key, location.state, decks, vaultDocuments, todayStr, startInterleavedDueStudy, startDeckStudy, updateVaultDocument]);
 
   // Resolve Vault docs + inline uploads into unified payload
@@ -749,9 +759,13 @@ const CardStudy = () => {
     }
   };
 
-  // --- FSRS-5 CARD RATING (with Cram Mode & Metacognitive Confidence) ---
+  // --- FSRS-5 CARD RATING (with Cram Mode, Double-Rate Lock & Metacognitive Confidence) ---
   const handleRateCard = useCallback((rating: SM2Rating) => {
     if (!currentEntry) return;
+    const now = Date.now();
+    if (now - ratingLockRef.current < 180) return;
+    ratingLockRef.current = now;
+
     stopSpeaking();
     setIsSpeaking(false);
     setIsFlipped(false);
@@ -762,7 +776,7 @@ const CardStudy = () => {
     setCommuteCountdown(null);
 
     if (currentEntry.deckId && !cramMode) {
-      reviewCardInDeck(currentEntry.deckId, currentEntry.cardId, rating, cardConfidence || undefined);
+      reviewCardInDeck(currentEntry.deckId, currentEntry.cardId, rating, cardConfidenceRef.current || undefined);
     }
     setCardConfidence(null);
 
@@ -779,18 +793,29 @@ const CardStudy = () => {
         return rest;
       });
     }, 150);
-  }, [currentEntry, cramMode, cardConfidence, reviewCardInDeck]);
+  }, [currentEntry, cramMode, reviewCardInDeck]);
 
-  // --- TYPE-THE-ANSWER SEMANTIC AI GRADING ---
+  const handleRateCardRef = useRef(handleRateCard);
+  handleRateCardRef.current = handleRateCard;
+
+  // --- TYPE-THE-ANSWER SEMANTIC AI GRADING (Cloze-aware: never leaks {{c1::...}} in question!) ---
   const handleCheckTypedAnswer = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentCard || !typedAnswer.trim() || checkingTyped) return;
     setCheckingTyped(true);
     try {
+      const cardIsCloze = currentCard.cardType === 'cloze' || hasClozeSyntax(currentCard.front);
+      const clozeAnswers = cardIsCloze ? extractClozeAnswers(currentCard.front) : [];
+      const questionForGrader = cardIsCloze ? renderClozeFront(currentCard.front) : currentCard.front;
+      const expectedForGrader =
+        cardIsCloze && clozeAnswers.length > 0
+          ? `${clozeAnswers.join(' ; ')}${currentCard.back ? `\n\nContext: ${currentCard.back}` : ''}`
+          : currentCard.back;
+
       const res = await semanticGradeAnswer({
         mode: 'flashcard',
-        question: currentCard.front,
-        expectedAnswer: currentCard.back,
+        question: questionForGrader,
+        expectedAnswer: expectedForGrader,
         userAnswer: typedAnswer.trim(),
         language: settings.language,
       });
@@ -864,7 +889,7 @@ const CardStudy = () => {
               }, 1000);
             } else {
               advanceTimeout = setTimeout(() => {
-                if (!cancelled) handleRateCard('good');
+                if (!cancelled) handleRateCardRef.current('good');
               }, 1400);
             }
           }
@@ -881,7 +906,7 @@ const CardStudy = () => {
       setIsSpeaking(false);
       setCommuteCountdown(null);
     };
-  }, [mode, sessionCompleted, autoSpeak, commuteMode, currentCard?.id, isFlipped, settings.language, speechRate, useNeuralTTS, handleRateCard]);
+  }, [mode, sessionCompleted, autoSpeak, commuteMode, currentCard?.id, isFlipped, settings.language, speechRate, useNeuralTTS]);
 
   useEffect(() => {
     if (mode !== 'flashcards') {
@@ -1007,19 +1032,27 @@ const CardStudy = () => {
   };
 
   const handleLaunchOralFromSelection = async () => {
+    activeGenAbortRef.current?.abort();
+    const controller = new AbortController();
+    activeGenAbortRef.current = controller;
     setIsLoading(true);
     setLoadingText(isIt ? 'Preparazione commissione orale...' : 'Preparing oral exam...');
     try {
       const { inlineFiles, fileUris } = await resolveAllMaterialForAI();
+      if (controller.signal.aborted) return;
       setOralTopic(topicFocus.trim() || selectedVaultDocs[0]?.title || uploadedFiles[0]?.name.replace(/\.[^/.]+$/, '') || 'Esame Orale');
       setOralTestId(genLinkTestId || undefined);
       setOralFiles(inlineFiles.length > 0 ? inlineFiles : undefined);
       setOralFileUris(fileUris.length > 0 ? fileUris : undefined);
       setMode('oral_exam');
     } catch (err: any) {
+      if (controller.signal.aborted || err?.name === 'AbortError') return;
       setError(err?.message || 'Error preparing oral exam');
     } finally {
-      setIsLoading(false);
+      if (activeGenAbortRef.current === controller) {
+        activeGenAbortRef.current = null;
+        setIsLoading(false);
+      }
     }
   };
 
@@ -1038,12 +1071,17 @@ const CardStudy = () => {
       if (!ok) return;
     }
 
+    activeGenAbortRef.current?.abort();
+    const controller = new AbortController();
+    activeGenAbortRef.current = controller;
     setIsLoading(true);
     setLoadingText(t('cardStudy.grading'));
     setError(null);
     try {
       const { inlineFiles, fileUris } = await resolveAllMaterialForAI();
-      const result = await evaluateQuiz(inlineFiles, questions, userAnswers, settings.language, fileUris, writtenExamMode);
+      if (controller.signal.aborted) return;
+      const result = await evaluateQuiz(inlineFiles, questions, userAnswers, settings.language, fileUris, writtenExamMode, controller.signal);
+      if (controller.signal.aborted) return;
       setEvaluation(result);
       setMode('quiz_results');
 
@@ -1093,11 +1131,11 @@ const CardStudy = () => {
         evaluation: result,
       });
 
-      // Record metacognitive calibration entry for this written exam!
+      // Record metacognitive calibration entry (aligned to Italian university pass mark 18/30!)
       recordCalibrationEntry({
         source: 'quiz',
         confidence: quizConfidence,
-        wasCorrect: result.score >= 22,
+        wasCorrect: result.score >= 18,
       });
 
       let xp = 20;
@@ -1105,9 +1143,13 @@ const CardStudy = () => {
       if (result.score >= 28) updateUserStats(xp + 50, ['grade_hunter', 'exam_slayer']);
       else updateUserStats(xp);
     } catch (err: any) {
+      if (controller.signal.aborted || err?.name === 'AbortError') return;
       setError(err.message || 'Failed to grade.');
     } finally {
-      setIsLoading(false);
+      if (activeGenAbortRef.current === controller) {
+        activeGenAbortRef.current = null;
+        setIsLoading(false);
+      }
     }
   };
 
@@ -1242,7 +1284,18 @@ const CardStudy = () => {
 
   const handleSaveCardEdit = (cardId: string) => {
     if (!activeDeck || !editFront.trim() || !editBack.trim()) return;
-    updateCardInDeck(activeDeck.id, cardId, { front: editFront.trim(), back: editBack.trim() });
+    const existing = activeDeck.cards.find(c => c.id === cardId);
+    const nextCardType: Flashcard['cardType'] =
+      existing?.cardType === 'occlusion'
+        ? 'occlusion'
+        : hasClozeSyntax(editFront)
+          ? 'cloze'
+          : 'basic';
+    updateCardInDeck(activeDeck.id, cardId, {
+      front: editFront.trim(),
+      back: editBack.trim(),
+      cardType: nextCardType,
+    });
     setEditingCardId(null);
     showToast(t('cardStudy.cardUpdated'), 'success');
   };
@@ -1258,8 +1311,8 @@ const CardStudy = () => {
         files={oralFiles}
         fileUris={oralFileUris}
         onClose={() => setMode('upload')}
-        onOpenDeck={(deckId) => {
-          const found = decks.find(d => d.id === deckId);
+        onOpenDeck={(deckId, createdDeck?: FlashcardDeck) => {
+          const found = createdDeck || decks.find(d => d.id === deckId);
           if (found) startDeckStudy(found, false);
         }}
       />
@@ -1384,31 +1437,50 @@ const CardStudy = () => {
                 <button onClick={() => setShowHistorySection(false)} className="text-[var(--text-muted)] hover:text-[var(--text-main)]"><X size={14} /></button>
               </div>
               <div className="grid sm:grid-cols-2 gap-2.5 max-h-64 overflow-y-auto custom-scrollbar">
-                {quizAttempts.map(att => (
-                  <div key={att.id} className="p-3 rounded-xl bg-[var(--bg-input)] border border-[var(--border)] flex flex-col justify-between gap-2">
+                {quizAttempts.map(att => {
+                  const canInspect = Boolean(att.questions && att.questions.length > 0 && att.evaluation);
+                  return (
+                  <div
+                    key={att.id}
+                    onClick={() => {
+                      if (!canInspect) return;
+                      setQuestions(att.questions || []);
+                      setEvaluation(att.evaluation || null);
+                      setUserAnswers({});
+                      setTopicFocus(att.subject || att.title);
+                      setSavedQuizMistakeCards(false);
+                      setMode('quiz_results');
+                    }}
+                    className={`p-3 rounded-xl bg-[var(--bg-input)] border border-[var(--border)] flex flex-col justify-between gap-2 ${
+                      canInspect ? 'cursor-pointer hover:border-violet-500/40 transition-colors' : ''
+                    }`}
+                  >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="text-xs font-bold text-[var(--text-main)] truncate">
                           {att.mode === 'oral' ? '🎙️ ' : '📝 '}{att.title}
                         </div>
-                        <div className="text-[10px] font-mono text-[var(--text-muted)]">{att.date} · {att.durationMinutes}m · {att.questionsCount} Q</div>
+                        <div className="text-[10px] font-mono text-[var(--text-muted)]">
+                          {att.date} · {att.durationMinutes}m · {att.questionsCount} Q{canInspect ? (isIt ? ' · clicca per rivedere' : ' · click to inspect') : ''}
+                        </div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
                         <span className={`text-xs font-mono font-bold px-2 py-0.5 rounded-lg ${att.score >= 25 ? 'bg-emerald-500/15 text-emerald-400' : att.score >= 18 ? 'bg-violet-500/15 text-violet-400' : 'bg-rose-500/15 text-rose-400'}`}>
                           {att.score}/{att.maxScore}
                         </span>
-                        <button onClick={() => deleteQuizAttempt(att.id)} className="text-[var(--text-muted)] hover:text-rose-400 p-1"><Trash2 size={12} /></button>
+                        <button onClick={(e) => { e.stopPropagation(); deleteQuizAttempt(att.id); }} className="text-[var(--text-muted)] hover:text-rose-400 p-1"><Trash2 size={12} /></button>
                       </div>
                     </div>
                     {att.missedTopics.length > 0 && (
                       <div className="flex flex-wrap gap-1">
                         {att.missedTopics.slice(0, 3).map((mt, idx) => (
-                          <span key={idx} className="text-[9px] px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-300 truncate max-w-[160px]">{mt}</span>
+                          <span key={idx} className="text-[9px] px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-700 dark:text-rose-300 truncate max-w-[160px]">{mt}</span>
                         ))}
                       </div>
                     )}
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1476,7 +1548,7 @@ const CardStudy = () => {
                       </div>
 
                       {countdown && (
-                        <div className="mt-2 px-2.5 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[11px] font-mono text-amber-300 flex items-center justify-between">
+                        <div className="mt-2 px-2.5 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[11px] font-mono text-amber-700 dark:text-amber-300 flex items-center justify-between gap-2">
                           <span>⏳ -{countdown.daysUntilExam}g</span>
                           <span>{countdown.dailyBudget} {isIt ? 'card/giorno' : 'cards/day'}</span>
                         </div>
@@ -2393,27 +2465,36 @@ const CardStudy = () => {
               </button>
               <button
                 onClick={() => { setTypeAnswerMode(v => !v); setTypedAnswer(''); setSemanticResult(null); }}
-                className={`px-2 py-1 rounded-lg border text-[10px] font-bold flex items-center gap-1 ${typeAnswerMode ? 'bg-violet-500/15 text-violet-300 border-violet-500/35' : 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--text-muted)]'}`}
+                className={`px-2 py-1 rounded-lg border text-[10px] font-bold flex items-center gap-1 ${typeAnswerMode ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-500/35' : 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--text-muted)]'}`}
                 title={isIt ? 'Scrivi la risposta + Correzione AI' : 'Type-the-Answer + AI Grade'}
               >
                 <Keyboard size={12} /> <span className="hidden sm:inline">{isIt ? 'Scrivi' : 'Type'}</span>
               </button>
               <button
                 onClick={handleSpeakCurrentSide}
-                className={`px-2 py-1 rounded-lg border text-[10px] font-bold flex items-center gap-1 ${isSpeaking ? 'bg-violet-500/20 text-violet-300 border-violet-500/40' : 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--text-main)]'}`}
+                className={`px-2 py-1 rounded-lg border text-[10px] font-bold flex items-center gap-1 ${isSpeaking ? 'bg-violet-500/20 text-violet-700 dark:text-violet-300 border-violet-500/40' : 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--text-main)]'}`}
               >
                 {isSpeaking ? <VolumeX size={12} /> : <Volume2 size={12} />}
               </button>
               <button
-                onClick={() => { setCommuteMode(v => !v); if (!commuteMode) setAutoSpeak(true); }}
-                className={`px-2 py-1 rounded-lg border text-[10px] font-bold flex items-center gap-1 ${commuteMode ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40 animate-pulse' : 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--text-muted)]'}`}
+                onClick={() => {
+                  const next = !commuteMode;
+                  setCommuteMode(next);
+                  setAutoSpeak(next);
+                  if (!next) {
+                    stopSpeaking();
+                    setIsSpeaking(false);
+                    setCommuteCountdown(null);
+                  }
+                }}
+                className={`px-2 py-1 rounded-lg border text-[10px] font-bold flex items-center gap-1 ${commuteMode ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border-emerald-500/40 animate-pulse' : 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--text-muted)]'}`}
                 title={isIt ? 'Modalità Commute (Auto-play mani libere)' : 'Hands-free Commute Auto-Play'}
               >
                 <Car size={12} /> <span className="hidden sm:inline">Commute</span>
               </button>
               <button
                 onClick={() => setUseNeuralTTS(v => !v)}
-                className={`px-2 py-1 rounded-lg border text-[10px] font-bold ${useNeuralTTS ? 'bg-violet-500/15 text-violet-300 border-violet-500/35' : 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--text-muted)]'}`}
+                className={`px-2 py-1 rounded-lg border text-[10px] font-bold ${useNeuralTTS ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-500/35' : 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--text-muted)]'}`}
                 title="Gemini 3.8 Neural TTS"
               >
                 AI TTS
@@ -2430,8 +2511,8 @@ const CardStudy = () => {
           {/* Leech Card Warning -> 1-Click Feynman Coach */}
           {isLeech && currentCard && (
             <div className="w-full max-w-2xl mb-3 px-3.5 py-2 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-center justify-between gap-2 text-xs">
-              <span className="text-rose-300 flex items-center gap-1.5 font-semibold">
-                <ShieldAlert size={14} /> {isIt ? 'Carta Leech (difficile da ricordare)' : 'Leech card (frequent lapses)'}
+              <span className="text-rose-700 dark:text-rose-300 flex items-center gap-1.5 font-semibold min-w-0">
+                <ShieldAlert size={14} className="shrink-0" /> <span className="truncate">{isIt ? 'Carta Leech (difficile da ricordare)' : 'Leech card (frequent lapses)'}</span>
               </span>
               <button
                 onClick={() => navigate('/chat', {
@@ -2540,7 +2621,7 @@ const CardStudy = () => {
                     )}
                     <RichText content={currentCard?.back || ''} className="text-base sm:text-lg text-[var(--text-main)] leading-relaxed" />
                     {semanticResult && (
-                      <div className={`mt-3 p-3 rounded-xl border text-left text-xs ${semanticResult.isCorrect ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300' : 'bg-amber-500/10 border-amber-500/30 text-amber-300'}`}>
+                      <div className={`mt-3 p-3 rounded-xl border text-left text-xs ${semanticResult.isCorrect ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300' : 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300'}`}>
                         <div className="font-bold flex justify-between">
                           <span>AI Check: {semanticResult.scorePct}%</span>
                           {semanticResult.suggestedRating && <span className="uppercase font-mono">→ {semanticResult.suggestedRating}</span>}
@@ -2897,8 +2978,14 @@ const CardStudy = () => {
 
         <div className="space-y-5">
           {questions.map((q, idx) => {
-            const correction = Array.isArray(evaluation.corrections) ? evaluation.corrections.find(c => c.questionId === q.id) : null;
-            if (!correction) return null;
+            const rawCorrection = Array.isArray(evaluation.corrections) ? evaluation.corrections.find(c => c.questionId === q.id) : null;
+            const correction = rawCorrection || {
+              questionId: q.id,
+              isCorrect: false,
+              feedback: isIt
+                ? 'Correzione non restituita dal valutatore AI per questa domanda.'
+                : 'No individual correction was returned by the AI grader for this question.',
+            };
             const maxPt = correction.maxPoints ?? q.points;
             return (
               <div key={q.id} className={`p-5 sm:p-6 rounded-2xl border ${correction.isCorrect ? 'bg-emerald-500/5 border-emerald-500/30' : 'bg-rose-500/5 border-rose-500/30'}`}>

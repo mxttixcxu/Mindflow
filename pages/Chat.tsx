@@ -6,8 +6,11 @@ import {
   generateFlashcards,
   startDeepResearch,
   pollDeepResearch,
+  uploadFileRawToGemini,
   uploadToGeminiFiles,
 } from '../services/geminiService';
+import { syncService } from '../services/SyncService';
+import { inferMediaMimeType } from '../utils/mediaFiles';
 import { analyzeYoutubeVideo, extractVideoId } from '../services/youtubeService';
 import { useStudy, useTimer, generateId, getLocalDate } from '../context/StudyContext';
 import { useUI } from '../context/UIContext';
@@ -57,7 +60,10 @@ const MessageBubble = React.memo(({
   const [copied, setCopied] = useState(false);
   const [creatingDeck, setCreatingDeck] = useState(false);
 
-  const parsed = msg.role === 'model' ? extractCoachActions(msg.text) : null;
+  const parsed = useMemo(
+    () => (msg.role === 'model' ? extractCoachActions(msg.text) : null),
+    [msg.role, msg.text]
+  );
   const displayText = parsed ? parsed.cleanText : msg.text;
 
   const handleCopy = () => {
@@ -196,6 +202,7 @@ const Chat = () => {
   const [input, setInput] = useState(drafts.chatInput);
   const [isLoading, setIsLoading] = useState(false);
   const [streamingText, setStreamingText] = useState('');
+  const [streamingSessionId, setStreamingSessionId] = useState<string | null>(null);
   const [isFetchingTranscript, setIsFetchingTranscript] = useState(false);
   const [showYoutubeInput, setShowYoutubeInput] = useState(false);
   const [youtubeUrl, setYoutubeUrl] = useState('');
@@ -217,7 +224,8 @@ const Chat = () => {
     return () => document.removeEventListener('mousedown', onDocClick);
   }, [showToolsMenu]);
 
-  // Deep Research State
+  // Deep Research State (persisted in localStorage so navigating away does not lose running jobs!)
+  const DEEP_RESEARCH_JOB_KEY = 'mindflow_active_deep_research_v1';
   const [showDeepResearchInput, setShowDeepResearchInput] = useState(false);
   const [deepResearchTopic, setDeepResearchTopic] = useState('');
   const [deepResearchRunning, setDeepResearchRunning] = useState(false);
@@ -554,22 +562,31 @@ const Chat = () => {
       });
       if (!base64String) continue;
 
-      const mimeType = file.type || (file.name.endsWith('.pdf') ? 'application/pdf' : 'text/plain');
+      const mimeType = inferMediaMimeType(file.name, file.type);
 
-      // Auto-save PDFs & documents into Knowledge Vault and pin them so Turn 2+ never forgets them!
+      // Auto-save PDFs & documents into Knowledge Vault (local IDB + Cloud Vault + Gemini Files) so Turn 2+ & other devices never lose them!
       if (mimeType.includes('pdf') || mimeType.startsWith('image/') || file.size > 120 * 1024) {
-        let geminiFileUri: string | undefined;
-        let geminiFileExpiresAt: number | undefined;
-        try {
-          const uploaded = await uploadToGeminiFiles(base64String, mimeType, file.name);
-          geminiFileUri = uploaded.uri;
-          geminiFileExpiresAt = uploaded.expiresAt;
-        } catch {
-          // Will fallback to inline base64 from IndexedDB
-        }
+        const docId = generateId();
+        const [geminiRes, cloudPath] = await Promise.all([
+          (async () => {
+            try {
+              return await uploadFileRawToGemini(file, { mimeType });
+            } catch {
+              if (file.size < 24 * 1024 * 1024) {
+                try {
+                  return await uploadToGeminiFiles(base64String, mimeType, file.name);
+                } catch {
+                  return null;
+                }
+              }
+              return null;
+            }
+          })(),
+          syncService.uploadVaultBlobCloud(docId, file, mimeType, file.name).catch(() => null),
+        ]);
 
         const vaultDoc: VaultDocument = {
-          id: generateId(),
+          id: docId,
           title: file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' '),
           fileName: file.name,
           mimeType,
@@ -577,8 +594,9 @@ const Chat = () => {
           subject: activeSession?.title || 'AI Coach',
           createdAt: Date.now(),
           updatedAt: Date.now(),
-          geminiFileUri,
-          geminiFileExpiresAt,
+          geminiFileUri: geminiRes?.uri,
+          geminiFileExpiresAt: geminiRes?.expiresAt,
+          cloudBlobPath: cloudPath || undefined,
         };
         await addVaultDocument(vaultDoc, base64String);
         newlyPinnedIds.push(vaultDoc.id);
@@ -644,6 +662,10 @@ const Chat = () => {
         timestamp: Date.now(),
         sessionId: activeSessionId
       });
+      // Reset stateful interaction chain so follow-up questions in this chat see the YouTube analysis!
+      if (activeSessionId) {
+        updateChatSessionMeta(activeSessionId, { lastInteractionId: undefined });
+      }
     } catch (error: any) {
       if (!activeSessionId) {
         activeSessionId = await createNewChatSession(t('chat.modes.videoAnalysis'));
@@ -659,8 +681,87 @@ const Chat = () => {
     }
   };
 
+  const startDeepResearchPolling = (researchId: string, activeSessionId: string, startedAt: number) => {
+    setDeepResearchRunning(true);
+    deepResearchCancelledRef.current = false;
+    try {
+      localStorage.setItem(DEEP_RESEARCH_JOB_KEY, JSON.stringify({ researchId, sessionId: activeSessionId, startedAt }));
+    } catch {}
+
+    const pollOnce = async () => {
+      if (deepResearchCancelledRef.current) return;
+      try {
+        const res = await pollDeepResearch(researchId);
+        if (deepResearchCancelledRef.current) return;
+
+        if (res.status === 'completed' || res.text) {
+          try { localStorage.removeItem(DEEP_RESEARCH_JOB_KEY); } catch {}
+          addChatMessage({
+            role: 'model',
+            text: res.text || (isIt ? 'Ricerca completata senza testo.' : 'Research completed without text.'),
+            timestamp: Date.now(),
+            sessionId: activeSessionId,
+          });
+          updateChatSessionMeta(activeSessionId, { lastInteractionId: undefined });
+          setDeepResearchRunning(false);
+          setDeepResearchStatus('');
+          showToast(isIt ? 'Study Brief Deep Research completato!' : 'Deep Research Study Brief ready!', 'success');
+          return;
+        }
+
+        if (res.status === 'failed' || res.status === 'cancelled' || res.error) {
+          throw new Error(res.error || `Deep Research ${res.status}`);
+        }
+
+        const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
+        setDeepResearchStatus(
+          isIt
+            ? `Deep Research in corso (${elapsedSec}s)... puoi continuare a leggere`
+            : `Deep Research running (${elapsedSec}s)...`
+        );
+
+        if (elapsedSec > 600) {
+          throw new Error(isIt ? 'Timeout Deep Research (10 min).' : 'Deep Research timed out.');
+        }
+
+        deepResearchPollRef.current = window.setTimeout(pollOnce, 4000);
+      } catch (err: any) {
+        if (deepResearchCancelledRef.current) return;
+        try { localStorage.removeItem(DEEP_RESEARCH_JOB_KEY); } catch {}
+        addChatMessage({
+          role: 'model',
+          text: `⚠️ Deep Research: ${err?.message || 'Error'}`,
+          timestamp: Date.now(),
+          sessionId: activeSessionId,
+        });
+        setDeepResearchRunning(false);
+        setDeepResearchStatus('');
+      }
+    };
+
+    deepResearchPollRef.current = window.setTimeout(pollOnce, 2500);
+  };
+
+  // Resume any in-flight Deep Research job if user navigated away and came back
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(DEEP_RESEARCH_JOB_KEY);
+      if (!raw) return;
+      const job = JSON.parse(raw) as { researchId?: string; sessionId?: string; startedAt?: number };
+      if (!job?.researchId || !job?.sessionId || !job?.startedAt) return;
+      if (Date.now() - job.startedAt > 12 * 60 * 1000) {
+        localStorage.removeItem(DEEP_RESEARCH_JOB_KEY);
+        return;
+      }
+      setDeepResearchStatus(isIt ? 'Ripresa Deep Research in corso...' : 'Resuming Deep Research...');
+      startDeepResearchPolling(job.researchId, job.sessionId, job.startedAt);
+    } catch {}
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const handleCancelDeepResearch = () => {
     deepResearchCancelledRef.current = true;
+    try { localStorage.removeItem(DEEP_RESEARCH_JOB_KEY); } catch {}
     if (deepResearchPollRef.current) {
       window.clearTimeout(deepResearchPollRef.current);
       deepResearchPollRef.current = null;
@@ -703,6 +804,7 @@ const Chat = () => {
           timestamp: Date.now(),
           sessionId: activeSessionId,
         });
+        updateChatSessionMeta(activeSessionId, { lastInteractionId: undefined });
         setDeepResearchRunning(false);
         setDeepResearchStatus('');
         return;
@@ -712,59 +814,8 @@ const Chat = () => {
         throw new Error(isIt ? 'Nessun ID ricerca restituito.' : 'No research ID returned.');
       }
 
-      const researchId = started.interactionId;
-      const startedAt = Date.now();
       setDeepResearchStatus(isIt ? 'Ricerca fonti e sintesi accademica in corso...' : 'Researching sources & synthesizing brief...');
-
-      const pollOnce = async () => {
-        if (deepResearchCancelledRef.current) return;
-        try {
-          const res = await pollDeepResearch(researchId);
-          if (deepResearchCancelledRef.current) return;
-
-          if (res.status === 'completed' || res.text) {
-            addChatMessage({
-              role: 'model',
-              text: res.text || (isIt ? 'Ricerca completata senza testo.' : 'Research completed without text.'),
-              timestamp: Date.now(),
-              sessionId: activeSessionId!,
-            });
-            setDeepResearchRunning(false);
-            setDeepResearchStatus('');
-            showToast(isIt ? 'Study Brief Deep Research completato!' : 'Deep Research Study Brief ready!', 'success');
-            return;
-          }
-
-          if (res.status === 'failed' || res.status === 'cancelled' || res.error) {
-            throw new Error(res.error || `Deep Research ${res.status}`);
-          }
-
-          const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
-          setDeepResearchStatus(
-            isIt
-              ? `Deep Research in corso (${elapsedSec}s)... puoi continuare a leggere`
-              : `Deep Research running (${elapsedSec}s)...`
-          );
-
-          if (elapsedSec > 600) {
-            throw new Error(isIt ? 'Timeout Deep Research (10 min).' : 'Deep Research timed out.');
-          }
-
-          deepResearchPollRef.current = window.setTimeout(pollOnce, 4000);
-        } catch (err: any) {
-          if (deepResearchCancelledRef.current) return;
-          addChatMessage({
-            role: 'model',
-            text: `⚠️ Deep Research: ${err?.message || 'Error'}`,
-            timestamp: Date.now(),
-            sessionId: activeSessionId!,
-          });
-          setDeepResearchRunning(false);
-          setDeepResearchStatus('');
-        }
-      };
-
-      deepResearchPollRef.current = window.setTimeout(pollOnce, 3500);
+      startDeepResearchPolling(started.interactionId, activeSessionId, Date.now());
     } catch (err: any) {
       if (!activeSessionId) {
         activeSessionId = await createNewChatSession('Deep Research');
@@ -792,9 +843,18 @@ const Chat = () => {
 
     const lowerText = textToSend.toLowerCase().trim();
     if (['delete chat', 'clear chat', 'reset chat', 'elimina chat', 'pulisci chat', 'cancella chat', 'resetta chat', 'svuota chat'].includes(lowerText)) {
-      clearChat();
-      setInput('');
-      updateDraft('chatInput', '');
+      const ok = await confirmDialog({
+        title: isIt ? 'Svuota Conversazione' : 'Clear Conversation',
+        message: isIt ? 'Vuoi cancellare tutti i messaggi di questa chat?' : 'Clear all messages in this conversation?',
+        confirmLabel: isIt ? 'Svuota' : 'Clear',
+        cancelLabel: t('common.cancel'),
+        variant: 'danger',
+      });
+      if (ok) {
+        clearChat();
+        setInput('');
+        updateDraft('chatInput', '');
+      }
       return;
     }
 
@@ -830,15 +890,19 @@ const Chat = () => {
     }
     setAttachments([]);
     setIsLoading(true);
+    setStreamingSessionId(activeSessionId);
     setStreamingText('');
 
     let latestStreamed = '';
 
     try {
-      // Resolve all pinned Knowledge Vault PDFs/images (48h Gemini Files API cache or IndexedDB fallback)
-      const docsToResolve = activeSession
-        ? vaultDocuments.filter(d => (activeSession.linkedVaultIds || []).includes(d.id))
-        : vaultDocuments.filter(d => initialPendingVault.includes(d.id));
+      // Only send pinned Vault PDFs when starting a new / reset interaction (previousInteractionId already holds them server-side!)
+      const hasStatefulChain = Boolean(activeSession?.lastInteractionId);
+      const docsToResolve = hasStatefulChain
+        ? []
+        : activeSession
+          ? vaultDocuments.filter(d => (activeSession.linkedVaultIds || []).includes(d.id))
+          : vaultDocuments.filter(d => initialPendingVault.includes(d.id));
 
       const vaultFiles: { uri?: string; base64?: string; mimeType: string; fileName?: string }[] = [];
       for (const doc of docsToResolve) {
@@ -916,6 +980,7 @@ const Chat = () => {
       }
     } finally {
       setStreamingText('');
+      setStreamingSessionId(null);
       setIsLoading(false);
       sendingRef.current = false;
       abortControllerRef.current = null;
@@ -959,6 +1024,18 @@ const Chat = () => {
       showToast(isIt ? 'Consenti i popup per esportare in PDF.' : 'Allow popups to print/export PDF.', 'warning');
       return;
     }
+    const formatMarkdownToSafeHtml = (raw: string) => {
+      let html = escapeHtml(raw);
+      html = html.replace(/```[a-zA-Z0-9_-]*\n([\s\S]*?)```/g, '<pre style="background:#f1f5f9;border:1px solid #e2e8f0;border-radius:8px;padding:10px;overflow-x:auto;font-family:ui-monospace,monospace;font-size:12px;margin:8px 0;"><code>$1</code></pre>');
+      html = html.replace(/^###\s+(.+)$/gm, '<h4 style="margin:10px 0 4px;font-size:14px;font-weight:700;">$1</h4>');
+      html = html.replace(/^##\s+(.+)$/gm, '<h3 style="margin:12px 0 6px;font-size:15px;font-weight:700;">$1</h3>');
+      html = html.replace(/^#\s+(.+)$/gm, '<h2 style="margin:14px 0 6px;font-size:17px;font-weight:700;">$1</h2>');
+      html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      html = html.replace(/`([^`]+)`/g, '<code style="background:#f1f5f9;padding:1px 4px;border-radius:4px;font-family:ui-monospace,monospace;font-size:12px;">$1</code>');
+      html = html.replace(/\n/g, '<br/>');
+      return html;
+    };
+
     const bodyHtml = chatHistory.map(msg => {
       const isUser = msg.role === 'user';
       const clean = isUser ? msg.text : extractCoachActions(msg.text).cleanText;
@@ -967,7 +1044,7 @@ const Chat = () => {
           <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:${isUser ? '#475569' : '#6d28d9'};margin-bottom:6px;">
             ${isUser ? (isIt ? 'Tu' : 'You') : 'MindFlow AI Coach'}
           </div>
-          <div style="white-space:pre-wrap;font-size:13px;line-height:1.6;color:#18181b;">${escapeHtml(clean)}</div>
+          <div style="font-size:13px;line-height:1.65;color:#18181b;">${formatMarkdownToSafeHtml(clean)}</div>
         </div>`;
     }).join('');
 
@@ -1085,10 +1162,10 @@ const Chat = () => {
                     className="bg-[var(--bg-main)] text-xs px-2 py-1 rounded border border-violet-500 outline-none w-full"
                   />
                 ) : (
-                  <span className="text-sm truncate font-medium flex-1 flex items-center gap-1.5">
-                    <span className="truncate">{session.title}</span>
+                  <span className="text-sm font-medium flex-1 min-w-0 flex items-center gap-1.5 overflow-hidden">
+                    <span className="truncate min-w-0">{session.title}</span>
                     {session.linkedVaultIds && session.linkedVaultIds.length > 0 && (
-                      <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-400 shrink-0">
+                      <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 shrink-0">
                         📎{session.linkedVaultIds.length}
                       </span>
                     )}
@@ -1123,11 +1200,11 @@ const Chat = () => {
             >
               <PanelLeft size={20} />
             </button>
-            <div className="flex flex-col justify-center min-w-0">
-              <h1 className="text-sm font-bold text-[var(--text-main)] truncate flex items-center gap-2">
-                <span className="truncate">{activeSession?.title || 'AI Coach'}</span>
+            <div className="flex flex-col justify-center min-w-0 flex-1">
+              <h1 className="text-sm font-bold text-[var(--text-main)] flex items-center gap-2 min-w-0 overflow-hidden">
+                <span className="truncate min-w-0">{activeSession?.title || 'AI Coach'}</span>
                 {activeSession?.lastInteractionId && (
-                  <span className="hidden lg:inline-flex items-center gap-1 text-[9px] font-mono px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                  <span className="hidden lg:inline-flex items-center gap-1 text-[9px] font-mono px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 shrink-0">
                     Stateful
                   </span>
                 )}
@@ -1175,7 +1252,7 @@ const Chat = () => {
               onClick={toggleFocusSession}
               className={`flex items-center justify-center gap-1.5 p-2 sm:px-3 sm:py-1.5 rounded-xl text-xs font-medium transition-all border shadow-sm ${
                 isFocusSessionActive
-                  ? 'bg-violet-500/20 text-violet-300 border-violet-500/40'
+                  ? 'bg-violet-500/20 text-violet-700 dark:text-violet-300 border-violet-500/40'
                   : 'bg-[var(--bg-card)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text-main)]'
               }`}
               title="Ctrl+Shift+F / Esc"
@@ -1311,7 +1388,7 @@ const Chat = () => {
             </div>
           )}
 
-          {isLoading && !isFetchingTranscript && (
+          {isLoading && !isFetchingTranscript && (!streamingSessionId || streamingSessionId === currentChatSessionId) && (
             streamingText ? (
               <MessageBubble
                 msg={{

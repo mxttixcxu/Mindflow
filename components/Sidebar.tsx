@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   Home, Brain, ListTodo, Calendar, Bot, BarChart2, LogOut, Hexagon, Settings,
   Timer, Layers, FolderKanban, Volume2, Focus, FolderArchive, Search, Play,
-  Cloud, RefreshCw, AlertCircle
+  Cloud, RefreshCw, AlertCircle, Keyboard
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useStudy, useTimer, getLocalDate } from '../context/StudyContext';
@@ -11,6 +11,7 @@ import { SOUND_COLORS } from '../utils/soundConfig';
 import { isCardDue } from '../utils/sm2';
 import { addDaysToLocalDate, normalizeDate } from '../utils/dateUtils';
 import { openCommandPalette } from './CommandPalette';
+import { openShortcutsModal } from './ShortcutsModal';
 
 interface SidebarProps {
   isCollapsed?: boolean;
@@ -56,7 +57,7 @@ const Sidebar: React.FC<SidebarProps> = ({ isCollapsed = false }) => {
   const navItems = [
     { to: '/', icon: Home, label: t('nav.home') },
     { to: '/brainstorm', icon: Brain, label: t('nav.brainstorm') },
-    { to: '/tasks', icon: ListTodo, label: t('nav.tasks'), badge: badges.activeTasks, badgeTone: 'bg-violet-500/20 text-violet-300' },
+    { to: '/tasks', icon: ListTodo, label: t('nav.tasks'), badge: badges.activeTasks, badgeTone: 'bg-violet-500/20 text-violet-700 dark:text-violet-300' },
     { to: '/overview', icon: FolderKanban, label: t('nav.projects'), badge: badges.soonExams, badgeTone: 'bg-rose-500/20 text-rose-400' },
     { to: '/calendar', icon: Calendar, label: t('nav.calendar') },
     { to: '/vault', icon: FolderArchive, label: t('nav.vault'), badge: vaultDocuments.length > 0 ? vaultDocuments.length : 0, badgeTone: 'bg-[var(--bg-input)] text-[var(--text-muted)]' },
@@ -143,7 +144,7 @@ const Sidebar: React.FC<SidebarProps> = ({ isCollapsed = false }) => {
         </div>
 
         <button
-          onClick={openCommandPalette}
+          onClick={() => openCommandPalette()}
           className="w-full flex items-center justify-between px-3 py-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border)] hover:border-violet-500/40 text-xs text-[var(--text-muted)] hover:text-[var(--text-main)] transition-colors"
         >
           <span className="flex items-center gap-2">
@@ -184,34 +185,34 @@ const Sidebar: React.FC<SidebarProps> = ({ isCollapsed = false }) => {
       <div className="px-3 mb-2 space-y-1 pt-2 border-t border-[var(--border)]/60">
         <button
           onClick={() => navigate('/session')}
-          className="w-full flex items-center gap-3 px-3.5 py-2 rounded-lg bg-violet-600/15 hover:bg-violet-600/25 border border-violet-500/30 text-violet-400 font-semibold text-sm transition-all"
+          className="w-full flex items-center gap-3 px-3.5 py-2 rounded-lg bg-violet-600/15 hover:bg-violet-600/25 border border-violet-500/30 text-violet-700 dark:text-violet-400 font-semibold text-sm transition-all min-w-0"
         >
-          <Play size={15} fill="currentColor" />
-          <span className="truncate">{t('nav.activeSession')}</span>
+          <Play size={15} fill="currentColor" className="shrink-0" />
+          <span className="truncate min-w-0">{t('nav.activeSession')}</span>
         </button>
 
         <button
           onClick={toggleFocusSession}
-          className={`w-full flex items-center gap-3 px-3.5 py-1.5 rounded-lg transition-all duration-200 group border ${
+          className={`w-full flex items-center gap-3 px-3.5 py-1.5 rounded-lg transition-all duration-200 group border min-w-0 ${
             isFocusSessionActive
-              ? 'border-violet-500/40 bg-violet-500/15 text-violet-400 font-medium'
+              ? 'border-violet-500/40 bg-violet-500/15 text-violet-700 dark:text-violet-400 font-medium'
               : 'border-transparent hover:bg-[var(--bg-card)] hover:text-[var(--text-main)]'
           }`}
           title="Toggle Focus Session (Ctrl+Shift+F)"
         >
-          <Focus size={16} className={isFocusSessionActive ? 'text-violet-400 animate-pulse' : ''} />
-          <span className="text-xs">{isFocusSessionActive ? t('focus.active') : t('nav.focusSession')}</span>
-          <span className="text-[10px] font-mono ml-auto opacity-50">⇧⌘F</span>
+          <Focus size={16} className={`shrink-0 ${isFocusSessionActive ? 'text-violet-500 animate-pulse' : ''}`} />
+          <span className="text-xs truncate min-w-0">{isFocusSessionActive ? t('focus.active') : t('nav.focusSession')}</span>
+          <span className="text-[10px] font-mono ml-auto opacity-50 shrink-0">⇧⌘F</span>
         </button>
 
         <button
           onClick={() => setTimerVisibility(!timer.isVisible)}
-          className={`w-full flex items-center gap-3 px-3.5 py-1.5 rounded-lg transition-all duration-200 group border ${getTimerButtonStyles()}`}
+          className={`w-full flex items-center gap-3 px-3.5 py-1.5 rounded-lg transition-all duration-200 group border min-w-0 ${getTimerButtonStyles()}`}
         >
-          <Timer size={16} className={getTimerIconClass()} />
-          <span className="text-xs">{t('nav.timer')}</span>
+          <Timer size={16} className={`shrink-0 ${getTimerIconClass()}`} />
+          <span className="text-xs truncate min-w-0">{t('nav.timer')}</span>
           {timer.isActive && (
-            <span className={`text-[10px] font-mono ml-auto px-1 rounded ${timer.mode === 'shortBreak' ? 'bg-emerald-500/20' : timer.mode === 'longBreak' ? 'bg-blue-500/20' : 'bg-violet-500/20'}`}>
+            <span className={`text-[10px] font-mono ml-auto px-1 rounded shrink-0 ${timer.mode === 'shortBreak' ? 'bg-emerald-500/20' : timer.mode === 'longBreak' ? 'bg-blue-500/20' : 'bg-violet-500/20'}`}>
               {Math.floor(timer.timeLeft / 60)}m
             </span>
           )}
@@ -219,19 +220,19 @@ const Sidebar: React.FC<SidebarProps> = ({ isCollapsed = false }) => {
 
         <button
           onClick={() => setIsSoundMenuOpen(!isSoundMenuOpen)}
-          className={`w-full flex items-center gap-3 px-3.5 py-1.5 rounded-lg transition-all duration-200 group border ${
+          className={`w-full flex items-center gap-3 px-3.5 py-1.5 rounded-lg transition-all duration-200 group border min-w-0 ${
             isSoundActive ? '' : 'border-transparent hover:bg-[var(--bg-card)] hover:text-[var(--text-main)]'
           }`}
           style={getSoundButtonDynamicStyles()}
         >
           <Volume2
             size={16}
-            className={isSoundPlaying ? 'animate-pulse' : ''}
+            className={`shrink-0 ${isSoundPlaying ? 'animate-pulse' : ''}`}
             style={isSoundActive ? { color: activeSoundColor } : undefined}
           />
-          <span className="text-xs">{t('nav.sounds')}</span>
+          <span className="text-xs truncate min-w-0">{t('nav.sounds')}</span>
           {activeLayerCount > 1 && (
-            <span className="text-[10px] font-mono ml-auto px-1.5 py-0.5 rounded bg-white/10">
+            <span className="text-[10px] font-mono ml-auto px-1.5 py-0.5 rounded bg-[var(--bg-input)] border border-[var(--border)] shrink-0">
               {activeLayerCount}x
             </span>
           )}
@@ -244,9 +245,9 @@ const Sidebar: React.FC<SidebarProps> = ({ isCollapsed = false }) => {
           <div className="w-9 h-9 rounded-lg bg-[var(--bg-input)] border border-[var(--border)] flex items-center justify-center text-sm shadow-inner shrink-0">
             {user.avatar || '🎓'}
           </div>
-          <div className="overflow-hidden w-full">
-            <div className="flex justify-between items-center">
-              <p className="text-xs font-semibold text-[var(--text-main)] truncate tracking-wide">{user.name}</p>
+          <div className="overflow-hidden flex-1 min-w-0">
+            <div className="flex justify-between items-center gap-2 min-w-0">
+              <p className="text-xs font-semibold text-[var(--text-main)] truncate min-w-0 tracking-wide">{user.name}</p>
               <div className="flex items-center gap-2 shrink-0">
                 {stats.streak > 0 && (
                   <span className="text-[10px] text-orange-500 font-mono font-bold flex items-center gap-0.5" title="Day Streak">
@@ -262,18 +263,28 @@ const Sidebar: React.FC<SidebarProps> = ({ isCollapsed = false }) => {
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-3 gap-1.5">
           <button
             onClick={() => setIsSettingsOpen(true)}
             className="flex items-center justify-center gap-2 text-xs text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-card)] p-2 rounded-lg transition-colors"
             title={t('nav.settings')}
+            aria-label={t('nav.settings')}
           >
             <Settings size={14} />
+          </button>
+          <button
+            onClick={openShortcutsModal}
+            className="flex items-center justify-center gap-1 text-xs text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-card)] p-2 rounded-lg transition-colors"
+            title={settings.language === 'it' ? 'Scorciatoie da tastiera (?)' : 'Keyboard Shortcuts (?)'}
+            aria-label={settings.language === 'it' ? 'Scorciatoie da tastiera' : 'Keyboard Shortcuts'}
+          >
+            <Keyboard size={14} />
           </button>
           <button
             onClick={logout}
             className="flex items-center justify-center gap-2 text-xs text-[var(--text-muted)] hover:text-rose-400 hover:bg-[var(--bg-card)] p-2 rounded-lg transition-colors"
             title={t('nav.logout')}
+            aria-label={t('nav.logout')}
           >
             <LogOut size={14} />
           </button>

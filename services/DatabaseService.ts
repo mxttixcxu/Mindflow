@@ -21,13 +21,15 @@ interface DBStructure {
   quiz_attempts: QuizAttemptRecord[];
   calibration_log: CalibrationRecord[];
   tombstones: TombstoneRecord[];
+  lastSavedAt?: number;
 }
 
-interface UserRecord {
+export interface UserRecord {
   id: string;
   name: string;
   email: string;
-  password: string;
+  password: string; // Deprecated: always kept empty ('') after hash migration
+  passwordHash?: string;
   xp: number;
   level: number;
   avatar: string;
@@ -74,9 +76,32 @@ function createEmptyDB(): DBStructure {
   };
 }
 
+function sanitizeUserRecord(u: Partial<UserRecord>): UserRecord {
+  const email = String(u.email || '').trim();
+  const cleanEmail = email.toLowerCase();
+  const rawPwd = typeof u.password === 'string' ? u.password : '';
+  // Migrate any legacy plaintext password immediately to SHA-256 hash & wipe plaintext
+  const isAlreadyHexHash = /^[a-f0-9]{64}$/i.test(rawPwd);
+  const passwordHash =
+    u.passwordHash ||
+    (rawPwd ? (isAlreadyHexHash ? rawPwd.toLowerCase() : sha256Hex(`${cleanEmail}:${rawPwd}`)) : '');
+  return {
+    id: String(u.id || ''),
+    name: String(u.name || 'Student'),
+    email,
+    password: '',
+    passwordHash,
+    xp: Number(u.xp) || 0,
+    level: Number(u.level) || 1,
+    avatar: String(u.avatar || '🎓'),
+    badges: typeof u.badges === 'string' ? u.badges : JSON.stringify(u.badges || []),
+    created_at: String(u.created_at || new Date().toISOString()),
+  };
+}
+
 function normalizeDB(parsed: Partial<DBStructure> | null | undefined): DBStructure {
   return {
-    users: Array.isArray(parsed?.users) ? parsed!.users : [],
+    users: Array.isArray(parsed?.users) ? parsed!.users.map(sanitizeUserRecord) : [],
     tasks: Array.isArray(parsed?.tasks) ? parsed!.tasks : [],
     tests: Array.isArray(parsed?.tests) ? parsed!.tests : [],
     projects: Array.isArray(parsed?.projects) ? parsed!.projects : [],
@@ -88,6 +113,7 @@ function normalizeDB(parsed: Partial<DBStructure> | null | undefined): DBStructu
     quiz_attempts: Array.isArray(parsed?.quiz_attempts) ? parsed!.quiz_attempts : [],
     calibration_log: Array.isArray(parsed?.calibration_log) ? parsed!.calibration_log : [],
     tombstones: Array.isArray(parsed?.tombstones) ? parsed!.tombstones : [],
+    lastSavedAt: typeof parsed?.lastSavedAt === 'number' ? parsed.lastSavedAt : 0,
   };
 }
 
@@ -102,6 +128,21 @@ export class DatabaseService {
   constructor() {
     this.db = this.loadDBFromLocalStorage();
     this.migrateChatData();
+    if (typeof window !== 'undefined') {
+      const flushOnUnload = () => { this.flushIndexedDB().catch(() => {}); };
+      window.addEventListener('pagehide', flushOnUnload);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') flushOnUnload();
+      });
+    }
+  }
+
+  public async flushIndexedDB(): Promise<boolean> {
+    if (this.idbWriteTimer) {
+      clearTimeout(this.idbWriteTimer);
+      this.idbWriteTimer = null;
+    }
+    return idbSet(IDB_DB_KEY, this.buildLightweightSnapshot()).catch(() => false);
   }
 
   public onChange(listener: () => void): () => void {
@@ -117,8 +158,9 @@ export class DatabaseService {
   }
 
   /**
-   * Hydrate asynchronously from IndexedDB (breaks the 5 MB localStorage ceiling).
-   * If IndexedDB has more records or was saved more recently than localStorage, merges safely.
+   * Hydrate asynchronously from IndexedDB (primary durable store beyond 4.2 MB localStorage cap).
+   * Compares lastSavedAt timestamps first so edits/reviews/deletions saved in IndexedDB are NEVER
+   * overwritten by a frozen/stale localStorage mirror!
    */
   public async initFromIndexedDB(): Promise<boolean> {
     if (this.idbHydrated) return false;
@@ -129,15 +171,25 @@ export class DatabaseService {
         const normalized = normalizeDB(idbSnap);
         const count = (d: DBStructure) =>
           d.users.length + d.tasks.length + d.tests.length + d.projects.length +
-          d.sessions.length + d.flashcard_decks.length + d.chat_history.length +
-          d.vault_documents.length + d.quiz_attempts.length;
-        if (count(normalized) > count(this.db)) {
+          d.sessions.length + d.flashcard_decks.length +
+          d.flashcard_decks.reduce((acc, dk) => acc + (dk.cards?.length || 0), 0) +
+          d.chat_sessions.length + d.chat_history.length +
+          d.vault_documents.length + d.quiz_attempts.length + d.calibration_log.length;
+
+        const idbTs = normalized.lastSavedAt || 0;
+        const lsTs = this.db.lastSavedAt || 0;
+        const idbIsNewer =
+          idbTs > lsTs ||
+          (this.db.users.length === 0 && normalized.users.length > 0) ||
+          (idbTs === lsTs && count(normalized) >= count(this.db) && count(normalized) > 0);
+
+        if (idbIsNewer) {
           this.db = normalized;
           this.migrateChatData();
           return true;
         }
       }
-      // Seed IndexedDB with current DB immediately
+      // Only seed IndexedDB from localStorage when IDB is empty or strictly older
       await idbSet(IDB_DB_KEY, this.buildLightweightSnapshot());
     } catch {
       // Fallback gracefully to localStorage
@@ -187,6 +239,7 @@ export class DatabaseService {
   }
 
   private saveDB() {
+    this.db.lastSavedAt = Date.now();
     const storageDB = this.buildLightweightSnapshot();
 
     // 1. Primary durable persistence: IndexedDB (hundreds of MB, non-blocking)
@@ -208,6 +261,7 @@ export class DatabaseService {
         if (this.db.chat_history.length > 120) {
           this.db.chat_history = this.db.chat_history.slice(-120);
         }
+        this.db.lastSavedAt = Date.now();
         idbSet(IDB_DB_KEY, this.buildLightweightSnapshot()).then((ok) => {
           if (!ok && !this.lastLocalStorageOverflowWarned) {
             this.lastLocalStorageOverflowWarned = true;
@@ -357,9 +411,10 @@ export class DatabaseService {
         });
       }
       this.saveDB();
-      idbSet(IDB_DB_KEY, this.buildLightweightSnapshot()).catch(() => {});
       notifyToast('Backup JSON importato con successo! Ricaricamento...', 'success');
-      setTimeout(() => window.location.reload(), 800);
+      this.flushIndexedDB().finally(() => {
+        setTimeout(() => window.location.reload(), 650);
+      });
       return true;
     } catch (e) {
       console.error('JSON Import Error', e);
@@ -373,14 +428,14 @@ export class DatabaseService {
     const snap = this.buildLightweightSnapshot();
     let sql = `-- MindFlow Database Export v2\n-- Generated at: ${new Date().toISOString()}\n\n`;
 
-    // 1. USERS
+    // 1. USERS (never export plaintext passwords — only salted/hashed token!)
     sql += `CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT, email TEXT, password TEXT, xp INTEGER, level INTEGER, avatar TEXT, badges TEXT, created_at TEXT);\n`;
     if (snap.users.length > 0) {
       sql += `INSERT INTO users (id, name, email, password, xp, level, avatar, badges, created_at) VALUES\n`;
       sql += snap.users
         .map(
           (u) =>
-            `('${this.escape(u.id)}', '${this.escape(u.name)}', '${this.escape(u.email)}', '${this.escape(u.password)}', ${u.xp}, ${u.level}, '${this.escape(u.avatar || '')}', '${this.escape(u.badges)}', '${this.escape(u.created_at)}')`
+            `('${this.escape(u.id)}', '${this.escape(u.name)}', '${this.escape(u.email)}', '${this.escape(u.passwordHash || '')}', ${u.xp}, ${u.level}, '${this.escape(u.avatar || '')}', '${this.escape(u.badges)}', '${this.escape(u.created_at)}')`
         )
         .join(',\n') + ';\n\n';
     }
@@ -397,38 +452,38 @@ export class DatabaseService {
         .join(',\n') + ';\n\n';
     }
 
-    // 3. TESTS (includes duration_minutes, completed_at, syllabus_json)
-    sql += `CREATE TABLE IF NOT EXISTS tests (id TEXT PRIMARY KEY, user_id TEXT, title TEXT, date TEXT, subject TEXT, grade REAL, readiness INTEGER, max_score INTEGER, cfu INTEGER, cum_laude BOOLEAN, test_type TEXT, duration_minutes INTEGER, completed_at INTEGER, syllabus TEXT);\n`;
+    // 3. TESTS (includes duration_minutes, completed_at, syllabus_json, updated_at)
+    sql += `CREATE TABLE IF NOT EXISTS tests (id TEXT PRIMARY KEY, user_id TEXT, title TEXT, date TEXT, subject TEXT, grade REAL, readiness INTEGER, max_score INTEGER, cfu INTEGER, cum_laude BOOLEAN, test_type TEXT, duration_minutes INTEGER, completed_at INTEGER, syllabus TEXT, updated_at INTEGER);\n`;
     if (snap.tests.length > 0) {
-      sql += `INSERT INTO tests (id, user_id, title, date, subject, grade, readiness, max_score, cfu, cum_laude, test_type, duration_minutes, completed_at, syllabus) VALUES\n`;
+      sql += `INSERT INTO tests (id, user_id, title, date, subject, grade, readiness, max_score, cfu, cum_laude, test_type, duration_minutes, completed_at, syllabus, updated_at) VALUES\n`;
       sql += snap.tests
         .map(
           (t) =>
-            `('${this.escape(t.id)}', '${this.escape(t.user_id)}', '${this.escape(t.title)}', '${this.escape(t.date || '')}', '${this.escape(t.subject || '')}', ${t.grade !== undefined ? t.grade : 'NULL'}, ${t.readiness !== undefined ? t.readiness : 'NULL'}, ${t.maxScore || 30}, ${t.cfu ?? 6}, ${t.cumLaude ? 1 : 0}, '${this.escape(t.type || 'real')}', ${t.durationMinutes || 0}, ${t.completedAt || 0}, '${this.escape(JSON.stringify(t.syllabus || []))}')`
+            `('${this.escape(t.id)}', '${this.escape(t.user_id)}', '${this.escape(t.title)}', '${this.escape(t.date || '')}', '${this.escape(t.subject || '')}', ${t.grade !== undefined ? t.grade : 'NULL'}, ${t.readiness !== undefined ? t.readiness : 'NULL'}, ${t.maxScore || 30}, ${t.cfu ?? 6}, ${t.cumLaude ? 1 : 0}, '${this.escape(t.type || 'real')}', ${t.durationMinutes || 0}, ${t.completedAt || 0}, '${this.escape(JSON.stringify(t.syllabus || []))}', ${t.updatedAt || 0})`
         )
         .join(',\n') + ';\n\n';
     }
 
-    // 4. PROJECTS
-    sql += `CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, user_id TEXT, title TEXT, deadline TEXT, completed BOOLEAN, description TEXT);\n`;
+    // 4. PROJECTS (includes updated_at)
+    sql += `CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, user_id TEXT, title TEXT, deadline TEXT, completed BOOLEAN, description TEXT, updated_at INTEGER);\n`;
     if (snap.projects.length > 0) {
-      sql += `INSERT INTO projects (id, user_id, title, deadline, completed, description) VALUES\n`;
+      sql += `INSERT INTO projects (id, user_id, title, deadline, completed, description, updated_at) VALUES\n`;
       sql += snap.projects
         .map(
           (p) =>
-            `('${this.escape(p.id)}', '${this.escape(p.user_id)}', '${this.escape(p.title)}', '${this.escape(p.deadline || '')}', ${p.completed ? 1 : 0}, '${this.escape(p.description || '')}')`
+            `('${this.escape(p.id)}', '${this.escape(p.user_id)}', '${this.escape(p.title)}', '${this.escape(p.deadline || '')}', ${p.completed ? 1 : 0}, '${this.escape(p.description || '')}', ${p.updatedAt || 0})`
         )
         .join(',\n') + ';\n\n';
     }
 
-    // 5. SESSIONS (includes pre_json, post_json, priming_questions)
-    sql += `CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, user_id TEXT, title TEXT, date TEXT, duration_minutes INTEGER, completed BOOLEAN, test_id TEXT, task_id TEXT, timestamp INTEGER, pre_method TEXT, post_efficiency INTEGER, distractions TEXT, learning_outcome TEXT, pre_json TEXT, post_json TEXT, priming_questions TEXT);\n`;
+    // 5. SESSIONS (includes pre_json, post_json, priming_questions, updated_at)
+    sql += `CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, user_id TEXT, title TEXT, date TEXT, duration_minutes INTEGER, completed BOOLEAN, test_id TEXT, task_id TEXT, timestamp INTEGER, pre_method TEXT, post_efficiency INTEGER, distractions TEXT, learning_outcome TEXT, pre_json TEXT, post_json TEXT, priming_questions TEXT, updated_at INTEGER);\n`;
     if (snap.sessions.length > 0) {
-      sql += `INSERT INTO sessions (id, user_id, title, date, duration_minutes, completed, test_id, task_id, timestamp, pre_method, post_efficiency, distractions, learning_outcome, pre_json, post_json, priming_questions) VALUES\n`;
+      sql += `INSERT INTO sessions (id, user_id, title, date, duration_minutes, completed, test_id, task_id, timestamp, pre_method, post_efficiency, distractions, learning_outcome, pre_json, post_json, priming_questions, updated_at) VALUES\n`;
       sql += snap.sessions
         .map(
           (s) =>
-            `('${this.escape(s.id)}', '${this.escape(s.user_id)}', '${this.escape(s.title)}', '${this.escape(s.date)}', ${s.durationMinutes}, ${s.completed ? 1 : 0}, '${this.escape(s.testId || '')}', '${this.escape(s.taskId || '')}', ${s.timestamp || 0}, '${this.escape(s.preSession?.method || '')}', ${s.postSession?.efficiencyRating || 0}, '${this.escape(JSON.stringify(s.distractions || []))}', '${this.escape(s.learningOutcome || '')}', '${this.escape(JSON.stringify(s.preSession || null))}', '${this.escape(JSON.stringify(s.postSession || null))}', '${this.escape(s.primingQuestions || '')}')`
+            `('${this.escape(s.id)}', '${this.escape(s.user_id)}', '${this.escape(s.title)}', '${this.escape(s.date)}', ${s.durationMinutes}, ${s.completed ? 1 : 0}, '${this.escape(s.testId || '')}', '${this.escape(s.taskId || '')}', ${s.timestamp || 0}, '${this.escape(s.preSession?.method || '')}', ${s.postSession?.efficiencyRating || 0}, '${this.escape(JSON.stringify(s.distractions || []))}', '${this.escape(s.learningOutcome || '')}', '${this.escape(JSON.stringify(s.preSession || null))}', '${this.escape(JSON.stringify(s.postSession || null))}', '${this.escape(s.primingQuestions || '')}', ${s.updatedAt || 0})`
         )
         .join(',\n') + ';\n\n';
     }
@@ -440,31 +495,31 @@ export class DatabaseService {
       sql += snap.chat_sessions
         .map(
           (s) =>
-            `('${this.escape(s.id)}', '${this.escape(s.user_id)}', '${this.escape(s.title)}', ${s.createdAt}, ${s.updatedAt}, '${this.escape(JSON.stringify({ lastInteractionId: s.lastInteractionId, linkedVaultIds: s.linkedVaultIds }))}')`
+            `('${this.escape(s.id)}', '${this.escape(s.user_id)}', '${this.escape(s.title)}', ${s.createdAt}, ${s.updatedAt}, '${this.escape(JSON.stringify({ lastInteractionId: s.lastInteractionId, linkedVaultIds: s.linkedVaultIds, clearedAt: s.clearedAt }))}')`
         )
         .join(',\n') + ';\n\n';
     }
 
-    // 7. CHAT HISTORY
-    sql += `CREATE TABLE IF NOT EXISTS chat_history (id TEXT PRIMARY KEY, user_id TEXT, session_id TEXT, role TEXT, text TEXT, timestamp INTEGER);\n`;
+    // 7. CHAT HISTORY (includes lightweight attachment metadata)
+    sql += `CREATE TABLE IF NOT EXISTS chat_history (id TEXT PRIMARY KEY, user_id TEXT, session_id TEXT, role TEXT, text TEXT, timestamp INTEGER, attachments TEXT);\n`;
     if (snap.chat_history.length > 0) {
-      sql += `INSERT INTO chat_history (id, user_id, session_id, role, text, timestamp) VALUES\n`;
+      sql += `INSERT INTO chat_history (id, user_id, session_id, role, text, timestamp, attachments) VALUES\n`;
       sql += snap.chat_history
         .map(
           (c) =>
-            `('${this.escape(c.id)}', '${this.escape(c.user_id)}', '${this.escape(c.session_id || '')}', '${this.escape(c.role)}', '${this.escape(c.text)}', ${c.timestamp})`
+            `('${this.escape(c.id)}', '${this.escape(c.user_id)}', '${this.escape(c.session_id || '')}', '${this.escape(c.role)}', '${this.escape(c.text)}', ${c.timestamp}, '${this.escape(JSON.stringify(c.attachments || []))}')`
         )
         .join(',\n') + ';\n\n';
     }
 
-    // 8. FLASHCARD DECKS
-    sql += `CREATE TABLE IF NOT EXISTS flashcard_decks (id TEXT PRIMARY KEY, user_id TEXT, title TEXT, subject TEXT, test_id TEXT, cards TEXT, created_at INTEGER, updated_at INTEGER);\n`;
+    // 8. FLASHCARD DECKS (includes vault_doc_ids)
+    sql += `CREATE TABLE IF NOT EXISTS flashcard_decks (id TEXT PRIMARY KEY, user_id TEXT, title TEXT, subject TEXT, test_id TEXT, cards TEXT, created_at INTEGER, updated_at INTEGER, vault_doc_ids TEXT);\n`;
     if (snap.flashcard_decks.length > 0) {
-      sql += `INSERT INTO flashcard_decks (id, user_id, title, subject, test_id, cards, created_at, updated_at) VALUES\n`;
+      sql += `INSERT INTO flashcard_decks (id, user_id, title, subject, test_id, cards, created_at, updated_at, vault_doc_ids) VALUES\n`;
       sql += snap.flashcard_decks
         .map(
           (d) =>
-            `('${this.escape(d.id)}', '${this.escape(d.user_id)}', '${this.escape(d.title)}', '${this.escape(d.subject || '')}', '${this.escape(d.testId || '')}', '${this.escape(JSON.stringify(d.cards || []))}', ${d.createdAt}, ${d.updatedAt})`
+            `('${this.escape(d.id)}', '${this.escape(d.user_id)}', '${this.escape(d.title)}', '${this.escape(d.subject || '')}', '${this.escape(d.testId || '')}', '${this.escape(JSON.stringify(d.cards || []))}', ${d.createdAt}, ${d.updatedAt}, '${this.escape(JSON.stringify(d.vaultDocIds || []))}')`
         )
         .join(',\n') + ';\n\n';
     }
@@ -526,7 +581,7 @@ export class DatabaseService {
               updatedAt: parseInt(values[10]) || undefined,
             });
           } else if (currentTable === 'users') {
-            imported.users.push({
+            imported.users.push(sanitizeUserRecord({
               id: values[0],
               name: values[1],
               email: values[2],
@@ -536,7 +591,7 @@ export class DatabaseService {
               avatar: values[6],
               badges: values[7] || '[]',
               created_at: values[8],
-            });
+            }));
           } else if (currentTable === 'tests') {
             let syllabus = undefined;
             if (values[13]) {
@@ -557,6 +612,7 @@ export class DatabaseService {
               durationMinutes: parseInt(values[11]) || undefined,
               completedAt: parseInt(values[12]) || undefined,
               syllabus: Array.isArray(syllabus) && syllabus.length > 0 ? syllabus : undefined,
+              updatedAt: parseInt(values[14]) || undefined,
             });
           } else if (currentTable === 'projects') {
             imported.projects.push({
@@ -567,6 +623,7 @@ export class DatabaseService {
               completed: values[4] === '1',
               description: values[5] || undefined,
               tasks: [],
+              updatedAt: parseInt(values[6]) || undefined,
             });
           } else if (currentTable === 'sessions') {
             let preSession = { method: values[9] || '', when: '', why: '' };
@@ -598,6 +655,7 @@ export class DatabaseService {
               distractions: (() => { try { return JSON.parse(values[11] || '[]'); } catch { return []; } })(),
               learningOutcome: values[12] || undefined,
               primingQuestions: values[15] || undefined,
+              updatedAt: parseInt(values[16]) || undefined,
             });
           } else if (currentTable === 'chat_sessions') {
             let meta: any = {};
@@ -612,8 +670,18 @@ export class DatabaseService {
               updatedAt: parseInt(values[4]) || Date.now(),
               lastInteractionId: meta?.lastInteractionId,
               linkedVaultIds: meta?.linkedVaultIds,
+              clearedAt: typeof meta?.clearedAt === 'number' ? meta.clearedAt : undefined,
             });
           } else if (currentTable === 'chat_history') {
+            const parsedAttachments = (() => {
+              if (!values[6]) return undefined;
+              try {
+                const arr = JSON.parse(values[6]);
+                return Array.isArray(arr) && arr.length > 0 ? arr : undefined;
+              } catch {
+                return undefined;
+              }
+            })();
             imported.chat_history.push({
               id: values[0],
               user_id: values[1],
@@ -621,8 +689,18 @@ export class DatabaseService {
               role: values[3] as any,
               text: values[4],
               timestamp: parseInt(values[5]) || Date.now(),
+              ...(parsedAttachments ? { attachments: parsedAttachments } : {}),
             });
           } else if (currentTable === 'flashcard_decks') {
+            const parsedVaultIds = (() => {
+              if (!values[8]) return undefined;
+              try {
+                const arr = JSON.parse(values[8]);
+                return Array.isArray(arr) && arr.length > 0 ? arr : undefined;
+              } catch {
+                return undefined;
+              }
+            })();
             imported.flashcard_decks.push({
               id: values[0],
               user_id: values[1],
@@ -632,6 +710,7 @@ export class DatabaseService {
               cards: (() => { try { return JSON.parse(values[5] || '[]'); } catch { return []; } })(),
               createdAt: parseInt(values[6]) || Date.now(),
               updatedAt: parseInt(values[7]) || Date.now(),
+              ...(parsedVaultIds ? { vaultDocIds: parsedVaultIds } : {}),
             });
           } else if (currentTable === 'mindflow_meta' && values[0] === 'v2_extra' && values[1]) {
             try {
@@ -653,9 +732,12 @@ export class DatabaseService {
         });
       }
       this.saveDB();
-      idbSet(IDB_DB_KEY, this.buildLightweightSnapshot()).catch(() => {});
       notifyToast('Database importato con successo! Ricaricamento in corso...', 'success');
-      setTimeout(() => window.location.reload(), 900);
+      this.flushIndexedDB().finally(() => {
+        if (typeof window !== 'undefined' && typeof window.location?.reload === 'function') {
+          setTimeout(() => window.location.reload(), 700);
+        }
+      });
       return true;
     } catch (e) {
       console.error('Import Error', e);
@@ -697,21 +779,44 @@ export class DatabaseService {
     }
     result.push({ raw: wasQuoted ? current : current.trim(), wasQuoted });
 
+    // Single-pass unescape: prevents \\n (JSON newline or LaTeX \neq) from being corrupted into \ + raw LF!
     return result.map(({ raw, wasQuoted: q }) =>
-      q ? raw.replace(/\\r/g, '\r').replace(/\\n/g, '\n').replace(/\\\\/g, '\\') : raw
+      q ? raw.replace(/\\([\\rn])/g, (_m, ch) => (ch === 'r' ? '\r' : ch === 'n' ? '\n' : '\\')) : raw
     );
   }
 
   private mergeData(imported: Partial<DBStructure>) {
-    const merge = <T extends { id: string }>(current: T[], incoming?: T[]) => {
+    const merge = <T extends { id: string; updatedAt?: number }>(current: T[], incoming?: T[]) => {
       if (!Array.isArray(incoming)) return;
-      const ids = new Set(current.map((c) => c.id));
+      const idxById = new Map(current.map((c, idx) => [c.id, idx]));
       incoming.forEach((item) => {
-        if (item && item.id && !ids.has(item.id)) current.push(item);
+        if (!item || !item.id) return;
+        const existingIdx = idxById.get(item.id);
+        if (existingIdx === undefined) {
+          idxById.set(item.id, current.length);
+          current.push(item);
+        } else {
+          const prevTs = current[existingIdx].updatedAt || 0;
+          const nextTs = item.updatedAt || 0;
+          if (nextTs > prevTs) {
+            current[existingIdx] = item;
+          }
+        }
       });
     };
 
-    merge(this.db.users, imported.users);
+    // Deduplicate users by both id and email
+    if (Array.isArray(imported.users)) {
+      for (const rawU of imported.users) {
+        if (!rawU?.id) continue;
+        const u = sanitizeUserRecord(rawU);
+        const idx = this.db.users.findIndex(
+          (ex) => ex.id === u.id || ex.email.toLowerCase() === u.email.toLowerCase()
+        );
+        if (idx === -1) this.db.users.push(u);
+      }
+    }
+
     merge(this.db.tasks, imported.tasks);
     merge(this.db.tests, imported.tests);
     merge(this.db.projects, imported.projects);
@@ -722,6 +827,17 @@ export class DatabaseService {
     merge(this.db.vault_documents, imported.vault_documents);
     merge(this.db.quiz_attempts, imported.quiz_attempts);
     merge(this.db.calibration_log, imported.calibration_log);
+
+    if (Array.isArray(imported.tombstones)) {
+      const tombMap = new Map(this.db.tombstones.map((tb) => [`${tb.user_id}:${tb.entity}:${tb.id}`, tb]));
+      for (const tb of imported.tombstones) {
+        if (!tb?.id || !tb.entity) continue;
+        const key = `${tb.user_id}:${tb.entity}:${tb.id}`;
+        const prev = tombMap.get(key);
+        if (!prev || tb.deletedAt > prev.deletedAt) tombMap.set(key, tb);
+      }
+      this.db.tombstones = Array.from(tombMap.values());
+    }
   }
 
   private escape(str: string): string {
@@ -733,12 +849,14 @@ export class DatabaseService {
       .replace(/\n/g, '\\n');
   }
 
-  // USER
+  // USER (stores only SHA-256 passwordHash locally — zero plaintext passwords!)
   public createUser(email: string, password: string, name: string): UserRecord {
+    const cleanEmail = email.trim().toLowerCase();
     const newUser: UserRecord = {
       id: this.generateId(),
-      email,
-      password,
+      email: email.trim(),
+      password: '',
+      passwordHash: sha256Hex(`${cleanEmail}:${password}`),
       name,
       xp: 0,
       level: 1,
@@ -749,6 +867,17 @@ export class DatabaseService {
     this.db.users.push(newUser);
     this.saveDB();
     return newUser;
+  }
+  public verifyUserPassword(user: UserRecord, rawPassword: string): boolean {
+    const cleanEmail = user.email.trim().toLowerCase();
+    const candidate = sha256Hex(`${cleanEmail}:${rawPassword}`);
+    if (user.passwordHash) return user.passwordHash === candidate;
+    return Boolean(user.password && user.password === rawPassword);
+  }
+  public getUserPasswordHash(user: UserRecord): string {
+    if (user.passwordHash) return user.passwordHash;
+    const cleanEmail = user.email.trim().toLowerCase();
+    return user.password ? sha256Hex(`${cleanEmail}:${user.password}`) : '';
   }
   public getUserByEmail(email: string) {
     return this.db.users.find((u) => u.email.toLowerCase() === email.toLowerCase());
@@ -852,7 +981,10 @@ export class DatabaseService {
     this.db.chat_history = this.db.chat_history.filter((c) => !(c.user_id === userId && c.session_id === sessionId));
     const idx = this.db.chat_sessions.findIndex((s) => s.id === sessionId && s.user_id === userId);
     if (idx !== -1) {
+      const now = Date.now();
       this.db.chat_sessions[idx].lastInteractionId = undefined;
+      this.db.chat_sessions[idx].clearedAt = now;
+      this.db.chat_sessions[idx].updatedAt = now;
     }
     this.saveDB();
   }
@@ -929,6 +1061,19 @@ export class DatabaseService {
   public setFlashcardDecks(userId: string, decks: FlashcardDeck[]) {
     const prev = (this.db.flashcard_decks || []).filter((d) => d.user_id === userId);
     this.recordRemovedIds(userId, 'deck', prev, decks);
+    // Record per-card tombstones for any cards removed from decks that still exist
+    const nextDeckById = new Map(decks.map((d) => [d.id, d]));
+    for (const oldDeck of prev) {
+      const nextDeck = nextDeckById.get(oldDeck.id);
+      if (nextDeck) {
+        const nextCardIds = new Set((nextDeck.cards || []).map((c) => c.id));
+        for (const oldCard of oldDeck.cards || []) {
+          if (oldCard?.id && !nextCardIds.has(oldCard.id)) {
+            this.recordTombstone(userId, 'card', `${oldDeck.id}:${oldCard.id}`);
+          }
+        }
+      }
+    }
     this.db.flashcard_decks = (this.db.flashcard_decks || []).filter((d) => d.user_id !== userId);
     decks.forEach((d) => this.db.flashcard_decks.push({ ...d, user_id: userId }));
     this.saveDB();
@@ -988,7 +1133,7 @@ export class DatabaseService {
     const userRec = this.getUserById(userId);
     if (!userRec) return null;
     const email = userRec.email.trim().toLowerCase();
-    const passwordHash = sha256Hex(`${email}:${userRec.password}`);
+    const passwordHash = this.getUserPasswordHash(userRec);
 
     const userChatHistory = this.db.chat_history
       .filter((c) => c.user_id === userId)
@@ -1013,7 +1158,7 @@ export class DatabaseService {
       email,
       passwordHash,
       updatedAt: Date.now(),
-      user: { ...userRec },
+      user: { ...userRec, password: '', passwordHash },
       tasks: this.getTasks(userId).map(({ user_id, ...rest }) => rest),
       tests: this.getTests(userId).map(({ user_id, ...rest }) => rest),
       projects: this.getProjects(userId).map(({ user_id, ...rest }) => rest),
@@ -1032,7 +1177,10 @@ export class DatabaseService {
   public importUserBundle(bundle: UserSyncBundle): UserRecord {
     this.suppressNotify = true;
     try {
-      const incomingUser = bundle.user;
+      const incomingUser = sanitizeUserRecord({
+        ...bundle.user,
+        passwordHash: bundle.user.passwordHash || bundle.passwordHash,
+      });
       const userId = incomingUser.id;
       const existingIdx = this.db.users.findIndex(
         (u) => u.id === userId || u.email.toLowerCase() === incomingUser.email.toLowerCase()

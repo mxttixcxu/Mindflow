@@ -20,15 +20,8 @@ export default defineConfig(() => {
         output: {
           manualChunks(id) {
             if (!id.includes('node_modules')) return;
-            if (id.includes('mermaid') || id.includes('cytoscape') || id.includes('dagre') || id.includes('elkjs')) {
-              return 'vendor-mermaid';
-            }
-            if (id.includes('recharts') || id.includes('d3-')) {
-              return 'vendor-charts';
-            }
-            if (id.includes('react-markdown') || id.includes('remark') || id.includes('rehype') || id.includes('katex') || id.includes('micromark')) {
-              return 'vendor-markdown';
-            }
+            // Keep React core and icons in small cached vendor chunks;
+            // let mermaid, recharts, markdown, and katex stay inside their lazy-loaded routes!
             if (id.includes('lucide-react')) {
               return 'vendor-icons';
             }

@@ -4,6 +4,7 @@ import { useStudy, useTimer, generateId, getLocalDate } from '../context/StudyCo
 import { useAuth } from '../context/AuthContext';
 import { useUI } from '../context/UIContext';
 import { playTimerChime, SOUND_COLORS } from '../utils/soundConfig';
+import { sendAppNotification } from '../utils/notifications';
 import { getAccentPalette } from '../utils/themeConfig';
 import { addDaysToLocalDate } from '../utils/dateUtils';
 import { semanticGradeAnswer } from '../services/geminiService';
@@ -18,6 +19,26 @@ import {
 import { Session } from '../types';
 
 const ACTIVE_SESSION_STORAGE_KEY = 'mindflow_active_session_ctx';
+const ACTIVE_SESSION_RUNTIME_KEY = 'mindflow_active_session_runtime_v1';
+
+const VALID_METHODS = ['Pomodoro', 'Feynman', 'Active Recall', 'Blurting'] as const;
+
+interface ActiveSessionRuntimeSnapshot {
+  sessionId: string;
+  step: 'pre' | 'priming' | 'timer' | 'post';
+  duration: number;
+  timeLeft: number;
+  phaseTotalSeconds: number;
+  isActive: boolean;
+  focusedSeconds: number;
+  endTime: number | null;
+  distractions: string[];
+  primingQuestions: string;
+  learningOutcome: string;
+  preForm: { when: string; method: string; why: string };
+  pomodoroConfig: { cycles: number; breakDuration: number; currentCycle: number; mode: 'focus' | 'break' };
+  savedAt: number;
+}
 
 interface LocationState {
   session?: Session;
@@ -35,14 +56,15 @@ const ActiveSession = () => {
   const {
     updateSession, addSession, addTask, toggleTaskComplete, tasks, decks,
     addDeck, addCardsToDeck, settings, sessions, isSoundPlaying, currentSound,
-    isSoundMenuOpen, setIsSoundMenuOpen, t
+    isSoundMenuOpen, setIsSoundMenuOpen, toggleSound, stopAudio, t
   } = useStudy();
   const { pauseTimer: pauseGlobalTimer } = useTimer();
   const { updateUserStats } = useAuth();
   const { showToast, confirmDialog } = useUI();
   const accentPal = getAccentPalette(settings.accentColor);
   const isIt = settings.language === 'it';
-  const isLight = settings.theme === 'light' || settings.theme === 'sepia';
+  const prefersDark = typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+  const isLight = settings.theme === 'light' || settings.theme === 'sepia' || (settings.theme === 'system' && !prefersDark);
 
   // Resolve sessionData from route state or sessionStorage (survives page refresh!)
   const [sessionData] = useState<Session>(() => {
@@ -88,29 +110,70 @@ const ActiveSession = () => {
     pauseGlobalTimer();
   }, [pauseGlobalTimer]);
 
-  const [step, setStep] = useState<'pre' | 'priming' | 'timer' | 'post'>('pre');
-  const [duration, setDuration] = useState(sessionData.durationMinutes || settings.focusDuration || 25);
-  const [timeLeft, setTimeLeft] = useState((sessionData.durationMinutes || settings.focusDuration || 25) * 60);
-  const [phaseTotalSeconds, setPhaseTotalSeconds] = useState((sessionData.durationMinutes || settings.focusDuration || 25) * 60);
-  const [isActive, setIsActive] = useState(false);
+  // Restore in-progress runtime snapshot if page reloaded mid-session for this same sessionId
+  const [restoredRuntime] = useState<ActiveSessionRuntimeSnapshot | null>(() => {
+    try {
+      const raw = sessionStorage.getItem(ACTIVE_SESSION_RUNTIME_KEY);
+      if (!raw) return null;
+      const snap = JSON.parse(raw) as ActiveSessionRuntimeSnapshot;
+      if (snap?.sessionId !== sessionData.id) return null;
+      // Ignore stale snapshots > 12h old
+      if (Date.now() - (snap.savedAt || 0) > 12 * 60 * 60 * 1000) return null;
+      if (snap.isActive && snap.endTime && snap.savedAt) {
+        const now = Date.now();
+        const remaining = Math.max(0, Math.ceil((snap.endTime - now) / 1000));
+        const elapsedSinceSave =
+          snap.pomodoroConfig.mode === 'focus'
+            ? Math.max(0, Math.min((now - snap.savedAt) / 1000, Math.max(0, (snap.endTime - snap.savedAt) / 1000)))
+            : 0;
+        return {
+          ...snap,
+          timeLeft: remaining,
+          focusedSeconds: (snap.focusedSeconds || 0) + elapsedSinceSave,
+          isActive: remaining > 0,
+          endTime: remaining > 0 ? snap.endTime : null,
+          step: remaining === 0 && snap.step === 'timer' ? 'post' : snap.step,
+        };
+      }
+      return snap;
+    } catch {
+      return null;
+    }
+  });
+
+  const initialMethod = (() => {
+    const preMethod = sessionData.preSession?.method;
+    if (preMethod && (VALID_METHODS as readonly string[]).includes(preMethod)) return preMethod;
+    return 'Pomodoro';
+  })();
+
+  const [step, setStep] = useState<'pre' | 'priming' | 'timer' | 'post'>(restoredRuntime?.step || 'pre');
+  const [duration, setDuration] = useState(restoredRuntime?.duration || sessionData.durationMinutes || settings.focusDuration || 25);
+  const [timeLeft, setTimeLeft] = useState(
+    restoredRuntime ? restoredRuntime.timeLeft : (sessionData.durationMinutes || settings.focusDuration || 25) * 60
+  );
+  const [phaseTotalSeconds, setPhaseTotalSeconds] = useState(
+    restoredRuntime ? restoredRuntime.phaseTotalSeconds : (sessionData.durationMinutes || settings.focusDuration || 25) * 60
+  );
+  const [isActive, setIsActive] = useState(Boolean(restoredRuntime?.isActive));
   const [isSaving, setIsSaving] = useState(false);
 
-  // Accurate elapsed focus tracking across multi-cycle Pomodoros & early stops
-  const [focusedSeconds, setFocusedSeconds] = useState(0);
-  const lastTickTsRef = useRef<number | null>(null);
-  const [endTime, setEndTime] = useState<number | null>(null);
+  // Accurate elapsed focus tracking across multi-cycle Pomodoros, background tabs & early stops
+  const [focusedSeconds, setFocusedSeconds] = useState(restoredRuntime?.focusedSeconds || 0);
+  const lastTickTsRef = useRef<number | null>(restoredRuntime?.isActive ? Date.now() : null);
+  const [endTime, setEndTime] = useState<number | null>(restoredRuntime?.endTime ?? null);
 
   // Zen Mode & Parking Lot
   const [isZenMode, setIsZenMode] = useState(false);
   const [zenModeUsed, setZenModeUsed] = useState(false);
-  const [distractions, setDistractions] = useState<string[]>([]);
+  const [distractions, setDistractions] = useState<string[]>(restoredRuntime?.distractions || []);
   const [promotedDistractions, setPromotedDistractions] = useState<Set<number>>(new Set());
   const [distractionInput, setDistractionInput] = useState('');
 
   // Serious Study Inputs
-  const [primingQuestions, setPrimingQuestions] = useState('');
+  const [primingQuestions, setPrimingQuestions] = useState(restoredRuntime?.primingQuestions || '');
   const [showPrimingInTimer, setShowPrimingInTimer] = useState(false);
-  const [learningOutcome, setLearningOutcome] = useState('');
+  const [learningOutcome, setLearningOutcome] = useState(restoredRuntime?.learningOutcome || '');
 
   // Post-Session Closed Loop states
   const linkedTask = sessionData.taskId ? tasks.find(tk => tk.id === sessionData.taskId) : undefined;
@@ -124,18 +187,45 @@ const ActiveSession = () => {
   } | null>(null);
   const [savedAiCards, setSavedAiCards] = useState(false);
 
-  const [pomodoroConfig, setPomodoroConfig] = useState({
-    cycles: 4,
-    breakDuration: settings.shortBreakDuration || 5,
-    currentCycle: 1,
-    mode: 'focus' as 'focus' | 'break'
-  });
+  const [pomodoroConfig, setPomodoroConfig] = useState(
+    restoredRuntime?.pomodoroConfig || {
+      cycles: 4,
+      breakDuration: settings.shortBreakDuration || 5,
+      currentCycle: 1,
+      mode: 'focus' as 'focus' | 'break'
+    }
+  );
 
-  const [preForm, setPreForm] = useState({
-    when: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    method: 'Pomodoro',
-    why: sessionData.title || 'Deep Work'
-  });
+  const [preForm, setPreForm] = useState(
+    restoredRuntime?.preForm || {
+      when: sessionData.preSession?.when || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      method: initialMethod,
+      why: sessionData.preSession?.why || sessionData.title || 'Deep Work'
+    }
+  );
+
+  // Persist running session runtime snapshot so browser refresh / mobile Safari reload never loses progress
+  useEffect(() => {
+    try {
+      const snap: ActiveSessionRuntimeSnapshot = {
+        sessionId: sessionData.id,
+        step,
+        duration,
+        timeLeft,
+        phaseTotalSeconds,
+        isActive,
+        focusedSeconds,
+        endTime,
+        distractions,
+        primingQuestions,
+        learningOutcome,
+        preForm,
+        pomodoroConfig,
+        savedAt: Date.now(),
+      };
+      sessionStorage.setItem(ACTIVE_SESSION_RUNTIME_KEY, JSON.stringify(snap));
+    } catch {}
+  }, [sessionData.id, step, duration, timeLeft, phaseTotalSeconds, isActive, focusedSeconds, endTime, distractions, primingQuestions, learningOutcome, preForm, pomodoroConfig]);
 
   const [postForm, setPostForm] = useState<{
     certainty: Session['postSession']['certainty'];
@@ -146,8 +236,8 @@ const ActiveSession = () => {
   });
 
   const sendNotification = useCallback((title: string, body: string) => {
-    if (settings.notifications && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-      try { new Notification(title, { body, icon: '/icons/icon-192.png' }); } catch {}
+    if (settings.notifications) {
+      void sendAppNotification(title, { body, icon: '/icons/icon-192.png' });
     }
   }, [settings.notifications]);
 
@@ -184,13 +274,17 @@ const ActiveSession = () => {
 
   const toggleZenMode = async () => {
     if (!isZenMode) {
-      try {
-        await document.documentElement.requestFullscreen();
-      } catch {}
+      if (typeof document.documentElement.requestFullscreen === 'function') {
+        try {
+          await document.documentElement.requestFullscreen();
+        } catch {}
+      }
       setIsZenMode(true);
       setZenModeUsed(true);
     } else {
-      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+        document.exitFullscreen().catch(() => {});
+      }
       setIsZenMode(false);
     }
   };
@@ -294,7 +388,7 @@ const ActiveSession = () => {
     }
   };
 
-  // Drift-proof timer + true focused seconds accumulator
+  // Drift-proof timer + true wall-clock focused seconds accumulator (works accurately even when tab is backgrounded / screen locked!)
   useEffect(() => {
     if (!isActive || !endTime) return;
     if (!lastTickTsRef.current) lastTickTsRef.current = Date.now();
@@ -302,8 +396,10 @@ const ActiveSession = () => {
     const interval = setInterval(() => {
       const now = Date.now();
       if (pomodoroConfig.mode === 'focus' && lastTickTsRef.current) {
-        const deltaSec = (now - lastTickTsRef.current) / 1000;
-        if (deltaSec > 0 && deltaSec < 10) {
+        const effectiveNow = Math.min(now, endTime);
+        const deltaSec = (effectiveNow - lastTickTsRef.current) / 1000;
+        // Cap sanity bound at 4 hours to ignore wild system-clock jumps while preserving full background tab time
+        if (deltaSec > 0 && deltaSec <= 14400) {
           setFocusedSeconds(prev => prev + deltaSec);
         }
       }
@@ -345,16 +441,22 @@ const ActiveSession = () => {
 
   const startTimer = useCallback(() => {
     if (step === 'pre' || step === 'priming') setStep('timer');
+    if (pomodoroConfig.mode === 'focus' && settings.autoPlaySoundInFocus && !isSoundPlaying) {
+      toggleSound();
+    }
     lastTickTsRef.current = Date.now();
     setEndTime(Date.now() + timeLeft * 1000);
     setIsActive(true);
-  }, [step, timeLeft]);
+  }, [step, timeLeft, pomodoroConfig.mode, settings.autoPlaySoundInFocus, isSoundPlaying, toggleSound]);
 
   const pauseTimer = useCallback(() => {
+    if (settings.autoPlaySoundInFocus && isSoundPlaying) {
+      stopAudio();
+    }
     setIsActive(false);
     setEndTime(null);
     lastTickTsRef.current = null;
-  }, []);
+  }, [settings.autoPlaySoundInFocus, isSoundPlaying, stopAudio]);
 
   useEffect(() => {
     if (step !== 'timer') return;
@@ -372,6 +474,9 @@ const ActiveSession = () => {
   }, [step, isActive, startTimer, pauseTimer]);
 
   const handleStopToPost = () => {
+    if (settings.autoPlaySoundInFocus && isSoundPlaying) {
+      stopAudio();
+    }
     setIsActive(false);
     setEndTime(null);
     lastTickTsRef.current = null;
@@ -391,10 +496,16 @@ const ActiveSession = () => {
       });
       if (!ok) return;
     }
+    if (settings.autoPlaySoundInFocus && isSoundPlaying) {
+      stopAudio();
+    }
     setIsActive(false);
     setEndTime(null);
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-    try { sessionStorage.removeItem(ACTIVE_SESSION_STORAGE_KEY); } catch {}
+    try {
+      sessionStorage.removeItem(ACTIVE_SESSION_STORAGE_KEY);
+      sessionStorage.removeItem(ACTIVE_SESSION_RUNTIME_KEY);
+    } catch {}
     navigate(-1);
   };
 
@@ -504,10 +615,12 @@ const ActiveSession = () => {
     }
 
     const finishTime = Date.now();
+    const completedDate = getLocalDate();
     const existsInDb = sessions.some(s => s.id === sessionData.id);
 
     if (existsInDb && !sessionData.id.startsWith('temp')) {
       updateSession(sessionData.id, {
+        date: completedDate,
         completed: true,
         durationMinutes: loggedMinutes,
         preSession: preForm,
@@ -520,6 +633,7 @@ const ActiveSession = () => {
     } else {
       addSession({
         ...sessionData,
+        date: completedDate,
         id: generateId(),
         completed: true,
         durationMinutes: loggedMinutes,
@@ -532,7 +646,10 @@ const ActiveSession = () => {
       });
     }
 
-    try { sessionStorage.removeItem(ACTIVE_SESSION_STORAGE_KEY); } catch {}
+    try {
+      sessionStorage.removeItem(ACTIVE_SESSION_STORAGE_KEY);
+      sessionStorage.removeItem(ACTIVE_SESSION_RUNTIME_KEY);
+    } catch {}
     setTimeout(() => {
       setIsSaving(false);
       navigate('/stats');
@@ -742,7 +859,7 @@ const ActiveSession = () => {
                       type="button"
                       disabled={promotedDistractions.has(i)}
                       onClick={() => handlePromoteDistraction(i)}
-                      className="px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-50 text-amber-300 text-[10px] font-bold shrink-0"
+                      className="px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-50 text-amber-700 dark:text-amber-300 text-[10px] font-bold shrink-0"
                     >
                       {promotedDistractions.has(i) ? '✓ Task' : '+ Task'}
                     </button>
@@ -775,7 +892,7 @@ const ActiveSession = () => {
                 type="button"
                 disabled={aiCheckingOutcome}
                 onClick={handleVerifyOutcomeWithAI}
-                className="w-full py-2 rounded-xl bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/30 text-violet-300 text-xs font-bold flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+                className="w-full py-2 rounded-xl bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/30 text-violet-700 dark:text-violet-300 text-xs font-bold flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
               >
                 {aiCheckingOutcome ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
                 {isIt ? 'Verifica spiegazione con AI & Crea Flashcard sulle lacune' : 'Check Explanation with AI & Create Gap Flashcards'}
@@ -784,9 +901,9 @@ const ActiveSession = () => {
 
             {aiOutcomeFeedback && (
               <div className="p-3.5 rounded-xl bg-violet-500/10 border border-violet-500/30 space-y-2 animate-fade-in">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-violet-300">AI Feynman Check</span>
-                  <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-violet-500/20 text-violet-200">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-violet-700 dark:text-violet-300">AI Feynman Check</span>
+                  <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-violet-500/20 text-violet-700 dark:text-violet-200 shrink-0">
                     {aiOutcomeFeedback.scorePct}/100
                   </span>
                 </div>
@@ -794,7 +911,7 @@ const ActiveSession = () => {
                 {aiOutcomeFeedback.missingPoints.length > 0 && (
                   <div className="flex flex-wrap gap-1">
                     {aiOutcomeFeedback.missingPoints.map((c, idx) => (
-                      <span key={idx} className="text-[10px] px-2 py-0.5 rounded bg-rose-500/15 text-rose-300">{c}</span>
+                      <span key={idx} className="text-[10px] px-2 py-0.5 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300">{c}</span>
                     ))}
                   </div>
                 )}

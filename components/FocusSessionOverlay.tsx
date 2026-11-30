@@ -7,9 +7,10 @@ import {
   CheckCircle2, Circle, SlidersHorizontal, Loader2, Plus, Lightbulb, ChevronDown
 } from 'lucide-react';
 
-const FocusSessionOverlay: React.FC = () => {
+const PARKED_NOTES_KEY = 'mindflow_focus_parked_notes_v1';
+
+const FocusSessionOverlayContent: React.FC = () => {
   const {
-    isFocusSessionActive,
     exitFocusSession,
     tasks,
     addTask,
@@ -30,10 +31,28 @@ const FocusSessionOverlay: React.FC = () => {
   const [isTaskMenuOpen, setIsTaskMenuOpen] = useState(false);
   const [isNoteOpen, setIsNoteOpen] = useState(false);
   const [quickNote, setQuickNote] = useState('');
-  const [parkedNotes, setParkedNotes] = useState<string[]>([]);
+  const [parkedNotes, setParkedNotes] = useState<string[]>(() => {
+    try {
+      const raw = sessionStorage.getItem(PARKED_NOTES_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string').slice(0, 10) : [];
+    } catch {
+      return [];
+    }
+  });
   // Separate refs for mobile & desktop dropdowns so desktop selection works reliably!
   const mobileTaskMenuRef = useRef<HTMLDivElement>(null);
   const desktopTaskMenuRef = useRef<HTMLDivElement>(null);
+
+  const canFullscreen =
+    typeof document !== 'undefined' && typeof document.documentElement?.requestFullscreen === 'function';
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(PARKED_NOTES_KEY, JSON.stringify(parkedNotes));
+    } catch {}
+  }, [parkedNotes]);
 
   useEffect(() => {
     const handleFullscreenChange = () => {
@@ -42,6 +61,21 @@ const FocusSessionOverlay: React.FC = () => {
     document.addEventListener('fullscreenchange', handleFullscreenChange);
     return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
   }, []);
+
+  // Close open Focus HUD popovers on Escape BEFORE StudyContext exits Focus Mode
+  useEffect(() => {
+    if (!isTaskMenuOpen && !isNoteOpen) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (isTaskMenuOpen) setIsTaskMenuOpen(false);
+        if (isNoteOpen) setIsNoteOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleEsc, true);
+    return () => window.removeEventListener('keydown', handleEsc, true);
+  }, [isTaskMenuOpen, isNoteOpen]);
 
   useEffect(() => {
     if (!isTaskMenuOpen) return;
@@ -76,14 +110,13 @@ const FocusSessionOverlay: React.FC = () => {
 
   // Keep global timer activeTaskId synced with currentFocusTask when Focus HUD opens
   useEffect(() => {
-    if (isFocusSessionActive && currentFocusTask && timer.activeTaskId !== currentFocusTask.id) {
+    if (currentFocusTask && timer.activeTaskId !== currentFocusTask.id) {
       setActiveFocusTarget(currentFocusTask.id, currentFocusTask.testId || null);
     }
-  }, [isFocusSessionActive, currentFocusTask, timer.activeTaskId, setActiveFocusTarget]);
-
-  if (!isFocusSessionActive) return null;
+  }, [currentFocusTask, timer.activeTaskId, setActiveFocusTarget]);
 
   const toggleFullscreen = () => {
+    if (!canFullscreen) return;
     if (!document.fullscreenElement) {
       document.documentElement.requestFullscreen().catch(() => {});
     } else if (document.exitFullscreen) {
@@ -138,10 +171,10 @@ const FocusSessionOverlay: React.FC = () => {
 
   const timerColorCls = timer.isActive
     ? timer.mode === 'shortBreak'
-      ? 'text-emerald-400'
+      ? 'text-emerald-600 dark:text-emerald-400'
       : timer.mode === 'longBreak'
-      ? 'text-blue-400'
-      : 'text-violet-400'
+      ? 'text-blue-600 dark:text-blue-400'
+      : 'text-violet-600 dark:text-violet-400'
     : 'text-[var(--text-main)]';
 
   return (
@@ -149,7 +182,7 @@ const FocusSessionOverlay: React.FC = () => {
       aria-label="Focus Session Controls"
       className="sticky top-[calc(0.45rem+env(safe-area-inset-top))] md:top-3 z-50 px-3 sm:px-4 mb-3 sm:mb-4 transition-all duration-300"
     >
-      <div className="max-w-5xl mx-auto bg-[var(--bg-card)]/95 backdrop-blur-xl border border-violet-500/30 shadow-xl shadow-black/30 rounded-2xl relative">
+      <div className="max-w-6xl mx-auto bg-[var(--bg-card)]/95 backdrop-blur-xl border border-violet-500/30 shadow-xl shadow-black/20 dark:shadow-black/40 rounded-2xl relative">
 
         {/* MOBILE LAYOUT (< md) */}
         <div className="md:hidden px-3.5 py-3 space-y-2.5">
@@ -171,15 +204,16 @@ const FocusSessionOverlay: React.FC = () => {
                   </button>
                   <button
                     onClick={() => setIsTaskMenuOpen(!isTaskMenuOpen)}
-                    className="flex items-center gap-1 text-xs text-[var(--text-main)] font-semibold truncate min-w-0"
+                    className="flex items-center gap-1 text-xs text-[var(--text-main)] font-semibold min-w-0 flex-1 overflow-hidden text-left"
+                    title={currentFocusTask.title}
                   >
                     <span className="truncate">{currentFocusTask.title}</span>
                     {activeTasks.length > 1 && <ChevronDown size={13} className="shrink-0 opacity-60" />}
                   </button>
                 </div>
               ) : (
-                <span className="text-xs font-semibold text-violet-400 flex items-center gap-1.5 truncate">
-                  {t('focus.label')} · {timer.cycleCount || 1}/4
+                <span className="text-xs font-semibold text-violet-600 dark:text-violet-400 flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
+                  <span className="truncate">{t('focus.label')} · {timer.cycleCount || 1}/4</span>
                 </span>
               )}
 
@@ -193,13 +227,13 @@ const FocusSessionOverlay: React.FC = () => {
                       <button
                         key={task.id}
                         onClick={() => handleSelectTask(task.id, task.testId)}
-                        className={`w-full text-left px-2.5 py-2 rounded-lg text-xs truncate transition-colors flex items-center justify-between gap-2 ${
+                        className={`w-full text-left px-2.5 py-2 rounded-lg text-xs transition-colors flex items-center justify-between gap-2 min-w-0 ${
                           currentFocusTask?.id === task.id
-                            ? 'bg-violet-500/15 text-violet-300 font-semibold'
+                            ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300 font-semibold'
                             : 'text-[var(--text-main)] hover:bg-[var(--bg-hover)]'
                         }`}
                       >
-                        <span className="truncate">{task.title}</span>
+                        <span className="truncate min-w-0 flex-1">{task.title}</span>
                         {task.priority === 'high' && <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0" />}
                       </button>
                     ))}
@@ -282,7 +316,7 @@ const FocusSessionOverlay: React.FC = () => {
                 <button
                   onClick={() => setIsSoundMenuOpen(!isSoundMenuOpen)}
                   className={`p-2 border-l border-[var(--border)] transition-colors ${
-                    isSoundMenuOpen ? 'bg-violet-500/20 text-violet-300' : 'text-[var(--text-muted)]'
+                    isSoundMenuOpen ? 'bg-violet-500/20 text-violet-700 dark:text-violet-300' : 'text-[var(--text-muted)]'
                   }`}
                   title={t('focus.soundPicker')}
                 >
@@ -294,9 +328,9 @@ const FocusSessionOverlay: React.FC = () => {
 
           <div className="grid grid-cols-3 gap-1 bg-[var(--bg-input)] p-1 rounded-xl border border-[var(--border)]">
             {([
-              { id: 'focus', label: t('focus.work'), activeCls: 'bg-violet-500/20 text-violet-300' },
-              { id: 'shortBreak', label: t('focus.break'), activeCls: 'bg-emerald-500/20 text-emerald-300' },
-              { id: 'longBreak', label: t('focus.longBreak'), activeCls: 'bg-blue-500/20 text-blue-300' },
+              { id: 'focus', label: t('focus.work'), activeCls: 'bg-violet-500/20 text-violet-700 dark:text-violet-300' },
+              { id: 'shortBreak', label: t('focus.break'), activeCls: 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300' },
+              { id: 'longBreak', label: t('focus.longBreak'), activeCls: 'bg-blue-500/20 text-blue-700 dark:text-blue-300' },
             ] as const).map(m => (
               <button
                 key={m.id}
@@ -312,41 +346,44 @@ const FocusSessionOverlay: React.FC = () => {
         </div>
 
         {/* DESKTOP LAYOUT (md+) */}
-        <div className="hidden md:flex px-4 py-2.5 items-center justify-between gap-3 text-sm">
-          <div ref={desktopTaskMenuRef} className="flex items-center gap-3 min-w-0 relative">
+        <div className="hidden md:flex px-4 py-2.5 items-center justify-between gap-2.5 lg:gap-3 text-sm">
+          <div ref={desktopTaskMenuRef} className="flex items-center gap-2.5 lg:gap-3 flex-1 min-w-0 relative">
             <div className="flex items-center gap-2 shrink-0">
               <span className="relative flex h-2.5 w-2.5">
                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-violet-400 opacity-75"></span>
                 <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-violet-500"></span>
               </span>
-              <span className="text-xs font-semibold tracking-wide uppercase font-mono text-violet-400">
-                {t('focus.label')} · {timer.cycleCount || 1}/4
+              <span className="text-xs font-semibold tracking-wide uppercase font-mono text-violet-600 dark:text-violet-400 whitespace-nowrap">
+                <span className="hidden lg:inline">{t('focus.label')} · </span>{timer.cycleCount || 1}/4
               </span>
             </div>
 
-            <div className="flex items-center gap-1.5 border-l border-[var(--border)] pl-3 text-xs min-w-0 max-w-xs">
+            <div className="flex items-center gap-1.5 border-l border-[var(--border)] pl-2.5 lg:pl-3 text-xs flex-1 min-w-0 overflow-hidden">
               {currentFocusTask ? (
                 <>
                   <button
                     onClick={() => toggleTaskComplete(currentFocusTask.id)}
-                    className="text-[var(--text-muted)] hover:text-emerald-400 transition-colors shrink-0"
+                    className="text-[var(--text-muted)] hover:text-emerald-500 transition-colors shrink-0"
                     title={t('focus.completeTask')}
                   >
                     <Circle size={14} />
                   </button>
                   <button
                     onClick={() => setIsTaskMenuOpen(!isTaskMenuOpen)}
-                    className="flex items-center gap-1 text-[var(--text-main)] hover:text-violet-400 transition-colors truncate"
-                    title={t('focus.switchTask')}
+                    className="flex items-center gap-1 text-[var(--text-main)] hover:text-violet-600 dark:hover:text-violet-400 transition-colors flex-1 min-w-0 overflow-hidden text-left"
+                    title={`${currentFocusTask.title} — ${t('focus.switchTask')}`}
                   >
-                    <span className="truncate font-medium">{currentFocusTask.title}</span>
+                    <span className="truncate font-medium min-w-0">{currentFocusTask.title}</span>
                     {activeTasks.length > 1 && <ChevronDown size={12} className="shrink-0 opacity-60" />}
                   </button>
                 </>
               ) : (
-                <span className="text-[var(--text-muted)] flex items-center gap-1.5">
-                  <CheckCircle2 size={13} className="text-emerald-400 shrink-0" />
-                  <span className="truncate">{t('focus.noTasksLeft')}</span>
+                <span
+                  className="text-[var(--text-muted)] flex items-center gap-1.5 flex-1 min-w-0 overflow-hidden"
+                  title={t('focus.noTasksLeft')}
+                >
+                  <CheckCircle2 size={13} className="text-emerald-500 shrink-0" />
+                  <span className="truncate min-w-0">{t('focus.noTasksLeft')}</span>
                 </span>
               )}
             </div>
@@ -361,13 +398,13 @@ const FocusSessionOverlay: React.FC = () => {
                     <button
                       key={task.id}
                       onClick={() => handleSelectTask(task.id, task.testId)}
-                      className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs truncate transition-colors flex items-center justify-between gap-2 ${
+                      className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs transition-colors flex items-center justify-between gap-2 min-w-0 ${
                         currentFocusTask?.id === task.id
-                          ? 'bg-violet-500/15 text-violet-300 font-semibold'
+                          ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300 font-semibold'
                           : 'text-[var(--text-main)] hover:bg-[var(--bg-hover)]'
                       }`}
                     >
-                      <span className="truncate">{task.title}</span>
+                      <span className="truncate min-w-0 flex-1">{task.title}</span>
                       {task.priority === 'high' && <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0" />}
                     </button>
                   ))}
@@ -376,7 +413,7 @@ const FocusSessionOverlay: React.FC = () => {
             )}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0 bg-[var(--bg-input)] border border-[var(--border)] px-3 py-1 rounded-xl">
+          <div className="flex items-center gap-2 shrink-0 bg-[var(--bg-input)] border border-[var(--border)] px-2.5 lg:px-3 py-1 rounded-xl">
             <span className={`font-mono text-base font-bold tabular-nums tracking-wider ${timerColorCls}`}>
               {timeFormatted}
             </span>
@@ -391,7 +428,7 @@ const FocusSessionOverlay: React.FC = () => {
               </button>
               <button
                 onClick={() => addMinutesToTimer(5)}
-                className="px-1 py-0.5 text-[10px] font-mono font-bold hover:text-violet-400 text-[var(--text-muted)] transition-colors rounded"
+                className="px-1 py-0.5 text-[10px] font-mono font-bold hover:text-violet-600 dark:hover:text-violet-400 text-[var(--text-muted)] transition-colors rounded"
                 title="+5 min"
               >
                 +5m
@@ -407,14 +444,14 @@ const FocusSessionOverlay: React.FC = () => {
 
             <div className="flex items-center text-[10px] font-mono gap-1 ml-1 border-l border-[var(--border)] pl-2">
               {([
-                { id: 'focus', label: t('focus.work'), active: 'bg-violet-500/20 text-violet-300 font-semibold' },
-                { id: 'shortBreak', label: t('focus.break'), active: 'bg-emerald-500/20 text-emerald-300 font-semibold' },
-                { id: 'longBreak', label: t('focus.longBreak'), active: 'bg-blue-500/20 text-blue-300 font-semibold' },
+                { id: 'focus', label: t('focus.work'), active: 'bg-violet-500/20 text-violet-700 dark:text-violet-300 font-semibold' },
+                { id: 'shortBreak', label: t('focus.break'), active: 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-semibold' },
+                { id: 'longBreak', label: t('focus.longBreak'), active: 'bg-blue-500/20 text-blue-700 dark:text-blue-300 font-semibold' },
               ] as const).map(m => (
                 <button
                   key={m.id}
                   onClick={() => setTimerMode(m.id)}
-                  className={`px-1.5 py-0.5 rounded transition-colors ${
+                  className={`px-1.5 py-0.5 rounded transition-colors whitespace-nowrap ${
                     timer.mode === m.id ? m.active : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
                   }`}
                 >
@@ -429,7 +466,7 @@ const FocusSessionOverlay: React.FC = () => {
               onClick={() => setIsNoteOpen(!isNoteOpen)}
               className={`p-1.5 rounded-lg border transition-colors relative ${
                 isNoteOpen
-                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-400'
+                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-600 dark:text-amber-400'
                   : 'border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-main)]'
               }`}
               title={t('focus.quickCapture')}
@@ -454,14 +491,14 @@ const FocusSessionOverlay: React.FC = () => {
                 title={`${t('nav.sounds')}: ${t(`sounds.${currentSound}`)}`}
               >
                 {soundLoading ? <Loader2 size={14} className="animate-spin" /> : isSoundPlaying ? <Volume2 size={14} className="animate-pulse" /> : <VolumeX size={14} />}
-                <span className="hidden lg:inline text-[11px] max-w-[90px] truncate">
+                <span className="hidden xl:inline text-[11px] max-w-[85px] truncate">
                   {activeLayerCount > 1 ? `${t('sounds.mix')} (${activeLayerCount})` : t(`sounds.${currentSound}`)}
                 </span>
               </button>
               <button
                 onClick={() => setIsSoundMenuOpen(!isSoundMenuOpen)}
                 className={`px-1.5 py-1.5 border-l border-[var(--border)] transition-colors ${
-                  isSoundMenuOpen ? 'bg-violet-500/20 text-violet-300' : 'text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-hover)]'
+                  isSoundMenuOpen ? 'bg-violet-500/20 text-violet-700 dark:text-violet-300' : 'text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-hover)]'
                 }`}
                 title={t('focus.soundPicker')}
               >
@@ -469,22 +506,24 @@ const FocusSessionOverlay: React.FC = () => {
               </button>
             </div>
 
-            <button
-              onClick={toggleFullscreen}
-              className="p-1.5 rounded-lg border border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-main)] transition-colors"
-              title={isFullscreen ? t('focus.fullscreenExit') : t('focus.fullscreenEnter')}
-            >
-              {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-            </button>
+            {canFullscreen && (
+              <button
+                onClick={toggleFullscreen}
+                className="p-1.5 rounded-lg border border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-main)] transition-colors"
+                title={isFullscreen ? t('focus.fullscreenExit') : t('focus.fullscreenEnter')}
+              >
+                {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+              </button>
+            )}
 
             <button
               onClick={exitFocusSession}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-hover)] hover:bg-rose-500/15 border border-[var(--border)] hover:border-rose-500/30 text-[var(--text-main)] hover:text-rose-400 transition-all font-medium text-xs whitespace-nowrap"
+              className="flex items-center gap-1.5 px-2.5 lg:px-3 py-1.5 rounded-lg bg-[var(--bg-hover)] hover:bg-rose-500/15 border border-[var(--border)] hover:border-rose-500/30 text-[var(--text-main)] hover:text-rose-500 transition-all font-medium text-xs whitespace-nowrap"
               title={t('focus.exit')}
             >
               <X size={13} />
               <span>{t('focus.exit')}</span>
-              <span className="text-[10px] font-mono text-[var(--text-muted)] opacity-60">Esc</span>
+              <span className="hidden xl:inline text-[10px] font-mono text-[var(--text-muted)] opacity-60">Esc</span>
             </button>
           </div>
         </div>
@@ -493,7 +532,7 @@ const FocusSessionOverlay: React.FC = () => {
         {isNoteOpen && (
           <div className="px-3.5 sm:px-4 py-2.5 border-t border-[var(--border)] bg-[var(--bg-input)]/80 space-y-2 animate-fade-in">
             <form onSubmit={handleParkNote} className="flex items-center gap-2">
-              <Lightbulb size={15} className="text-amber-400 shrink-0" />
+              <Lightbulb size={15} className="text-amber-500 shrink-0" />
               <input
                 type="text"
                 autoFocus
@@ -505,7 +544,7 @@ const FocusSessionOverlay: React.FC = () => {
               <button
                 type="submit"
                 disabled={!quickNote.trim()}
-                className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-40 text-amber-300 text-xs font-bold flex items-center gap-1 transition-colors shrink-0"
+                className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-40 text-amber-700 dark:text-amber-300 text-xs font-bold flex items-center gap-1 transition-colors shrink-0"
               >
                 <Plus size={13} /> {settings.language === 'it' ? 'Parcheggia' : 'Park'}
               </button>
@@ -547,6 +586,13 @@ const FocusSessionOverlay: React.FC = () => {
       </div>
     </aside>
   );
+};
+
+// Lightweight outer wrapper: prevents subscribing to 1Hz useTimer() ticks when Focus Mode is OFF!
+const FocusSessionOverlay: React.FC = () => {
+  const { isFocusSessionActive } = useStudy();
+  if (!isFocusSessionActive) return null;
+  return <FocusSessionOverlayContent />;
 };
 
 export default FocusSessionOverlay;

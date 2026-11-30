@@ -1,12 +1,14 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode, useMemo, useRef } from 'react';
 import { dbService } from '../services/DatabaseService';
-import { syncService, countBundleItems, mergeUserBundles } from '../services/SyncService';
+import { syncService, countBundleItems, mergeUserBundles, applyUserSyncDelta } from '../services/SyncService';
 import { useAuth } from './AuthContext';
 import { translations } from '../utils/translations';
 import { normalizeDate, addDaysToLocalDate } from '../utils/dateUtils';
 import { SOUND_FILES, isSynthSound, playTimerChime } from '../utils/soundConfig';
 import { soundEngine } from '../utils/audioEngine';
-import { calculateFSRS, isCardDue, SM2Rating } from '../utils/sm2';
+import { sendAppNotification } from '../utils/notifications';
+import { calculateFSRS, isCardDue, getCardRetrievability, computeTrueRetention, SM2Rating } from '../utils/sm2';
+import { computeWeightedGPA } from '../utils/gpa';
 import { aggregateDailyStudyActivity } from '../utils/studyActivity';
 import { idbSaveVaultBlob } from '../utils/indexedDb';
 import {
@@ -233,10 +235,10 @@ interface StudyContextType {
   soundLoading: SoundType | null;
   soundError: string | null;
   soundTimerDuration: number | null;
-  soundTimeLeft: number;
   setSoundTimerDuration: (mins: number | null) => void;
   playSound: (sound: SoundType) => void;
   toggleSound: () => void;
+  keepOnlySound: (sound: SoundType) => void;
   setLayerVolume: (sound: SoundType, vol: number) => void;
   applySoundPreset: (presetSounds: Partial<Record<SoundType, number>>) => void;
   saveCustomSoundMix: (name: string) => void;
@@ -263,6 +265,7 @@ interface StudyContextType {
 
 interface TimerContextType {
   timer: TimerState;
+  soundTimeLeft: number;
   setTimerVisibility: (v: boolean) => void;
   toggleTimer: () => void;
   pauseTimer: () => void;
@@ -326,6 +329,8 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     let savedAccent: AccentColor = 'violet';
     let savedLang: 'en' | 'it' = 'it';
     let savedTheme: AppSettings['theme'] = 'dark';
+    let savedFontScale: AppSettings['fontScale'] = 'normal';
+    let savedFontFamily: AppSettings['fontFamily'] = 'default';
     try {
       const a = localStorage.getItem('mindflow_accent') as AccentColor | null;
       if (a && ['violet', 'emerald', 'blue', 'amber', 'rose'].includes(a)) savedAccent = a;
@@ -333,12 +338,18 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       if (l === 'en' || l === 'it') savedLang = l;
       const th = localStorage.getItem('mindflow_theme') as AppSettings['theme'] | null;
       if (th && ['dark', 'light', 'system', 'oled', 'sepia'].includes(th)) savedTheme = th;
+      const fs = localStorage.getItem('mindflow_font_scale') as AppSettings['fontScale'] | null;
+      if (fs && ['compact', 'normal', 'large'].includes(fs)) savedFontScale = fs;
+      const ff = localStorage.getItem('mindflow_font_family') as AppSettings['fontFamily'] | null;
+      if (ff && ['default', 'hyperlegible'].includes(ff)) savedFontFamily = ff;
     } catch {}
     return {
       ...DEFAULT_SETTINGS,
       theme: savedTheme,
       accentColor: savedAccent,
       language: savedLang,
+      fontScale: savedFontScale,
+      fontFamily: savedFontFamily,
     };
   });
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -613,6 +624,35 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     });
   }, [startSingleTrack, stopAllAudioElements, awardSoundBadgeOnce]);
 
+  // Atomically disable Mix Mode while keeping a single chosen layer playing (no stale ref loop!)
+  const keepOnlySound = useCallback((sound: SoundType) => {
+    const existingKeys = Object.keys(activeSoundsRef.current) as SoundType[];
+    existingKeys.forEach((k) => {
+      if (k !== sound) soundEngine.stopTrack(k);
+    });
+    setIsMixMode(false);
+    isMixModeRef.current = false;
+    setCurrentSound(sound);
+    try { localStorage.setItem('mindflow_current_sound', sound); } catch {}
+    if (isSoundPlayingRef.current) {
+      setActiveSounds({ [sound]: 1 });
+      if (activeSoundsRef.current[sound] !== undefined) {
+        soundEngine.setLayerVolume(sound, 1);
+      } else {
+        const gen = ++soundGenRef.current;
+        startSingleTrack(sound, 1, gen).then((ok) => {
+          if (soundGenRef.current !== gen) return;
+          if (!ok) {
+            setIsSoundPlaying(false);
+            setActiveSounds({});
+          }
+        });
+      }
+    } else {
+      setActiveSounds({ [sound]: 1 });
+    }
+  }, [startSingleTrack]);
+
   // Sound Sleep Timer: preserves remaining time on pause, never calls stopAudio inside setState updater
   useEffect(() => {
     if (soundSleepTimerRef.current) {
@@ -698,19 +738,24 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
       document.body.classList.remove('light-mode', 'oled-mode', 'sepia-mode');
       let themeColor = '#0b0b0b';
+      let appleStatusBar = 'black-translucent';
       if (effective === 'light') {
         document.body.classList.add('light-mode');
-        themeColor = '#f4f4f5';
+        themeColor = '#f4f7fb';
+        appleStatusBar = 'default';
       } else if (effective === 'oled') {
         document.body.classList.add('oled-mode');
         themeColor = '#000000';
       } else if (effective === 'sepia') {
         document.body.classList.add('sepia-mode');
-        themeColor = '#f5efe6';
+        themeColor = '#f5efe0';
+        appleStatusBar = 'default';
       }
 
       const meta = document.querySelector('meta[name="theme-color"]');
       if (meta) meta.setAttribute('content', themeColor);
+      const appleMeta = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+      if (appleMeta) appleMeta.setAttribute('content', appleStatusBar);
       try { localStorage.setItem('mindflow_theme', pref); } catch {}
     };
 
@@ -729,12 +774,20 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   }, [settings.accentColor]);
 
   useEffect(() => {
-    document.documentElement.setAttribute('data-font-scale', settings.fontScale || 'normal');
-    document.documentElement.setAttribute('data-font-family', settings.fontFamily || 'default');
+    const scale = settings.fontScale || 'normal';
+    const family = settings.fontFamily || 'default';
+    document.documentElement.setAttribute('data-font-scale', scale);
+    document.documentElement.setAttribute('data-font-family', family);
+    try {
+      localStorage.setItem('mindflow_font_scale', scale);
+      localStorage.setItem('mindflow_font_family', family);
+    } catch {}
   }, [settings.fontScale, settings.fontFamily]);
 
   useEffect(() => {
-    try { localStorage.setItem('mindflow_lang', settings.language); } catch {}
+    const lang = settings.language || 'it';
+    document.documentElement.lang = lang;
+    try { localStorage.setItem('mindflow_lang', lang); } catch {}
   }, [settings.language]);
 
   useEffect(() => {
@@ -793,7 +846,11 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       const hasLocalUnsyncedEdits = localEditAt > localTs;
 
       const sinceTs = mode === 'poll' && !hasLocalUnsyncedEdits && localTs > 0 ? localTs : undefined;
-      const remoteRes = await syncService.remoteAuth(userRec.email, userRec.password, sinceTs);
+      const passwordHash = dbService.getUserPasswordHash(userRec);
+      const remoteRes = await syncService.remoteAuth(userRec.email, passwordHash, sinceTs, {
+        isHash: true,
+        wantDelta: mode === 'poll' && localTs > 0 && !hasLocalUnsyncedEdits,
+      });
 
       if (remoteRes.serverOutdated) {
         setSyncServerOutdated(true);
@@ -804,7 +861,23 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       }
       setSyncServerOutdated(false);
 
-      if (remoteRes.found && remoteRes.authorized && remoteRes.unchanged && !hasLocalUnsyncedEdits) {
+      if (remoteRes.networkError) {
+        setSyncStatus('error');
+        setSyncError(remoteRes.error || 'Connessione al server non disponibile');
+        return false;
+      }
+
+      if (remoteRes.found && !remoteRes.authorized) {
+        setSyncStatus('error');
+        setSyncError(remoteRes.error || 'Credenziali sync non valide');
+        return false;
+      }
+
+      // Re-read localEditAt AFTER the async network call so concurrent edits during fetch are never clobbered
+      const postFetchLocalEditAt = Number(localStorage.getItem(`mindflow_local_edit_${uid}`) || '0');
+      const effectiveHasLocalEdits = postFetchLocalEditAt > localTs;
+
+      if (remoteRes.found && remoteRes.authorized && remoteRes.unchanged && !effectiveHasLocalEdits) {
         setSyncStatus('synced');
         setSyncError(null);
         if (remoteRes.updatedAt) setLastSyncedAt(remoteRes.updatedAt);
@@ -823,7 +896,7 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         localStorage.setItem(`mindflow_sync_ts_${imported.id}`, String(ts));
         // Only advance local_edit if nothing changed locally during the fetch
         const latestEdit = Number(localStorage.getItem(`mindflow_local_edit_${imported.id}`) || '0');
-        if (latestEdit <= localEditAt) {
+        if (latestEdit <= postFetchLocalEditAt) {
           localStorage.setItem(`mindflow_local_edit_${imported.id}`, String(ts));
         }
         if (imported.id !== uid) {
@@ -835,6 +908,23 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         setSyncStatus('synced');
         setSyncError(null);
       };
+
+      // Incremental delta fast-path on poll when server returned a compact delta
+      if (remoteRes.found && remoteRes.authorized && remoteRes.delta) {
+        const patched = applyUserSyncDelta(localBundle, remoteRes.delta);
+        applyPulledBundle(patched);
+        if (effectiveHasLocalEdits) {
+          const freshLocal = dbService.exportUserBundle(userIdRef.current || uid, settingsRef.current || undefined);
+          if (freshLocal) {
+            const pushRes = await syncService.pushBundle(freshLocal, patched.updatedAt);
+            if (pushRes.ok && pushRes.updatedAt) {
+              localStorage.setItem(`mindflow_sync_ts_${freshLocal.user.id}`, String(pushRes.updatedAt));
+              setLastSyncedAt(pushRes.updatedAt);
+            }
+          }
+        }
+        return true;
+      }
 
       const pushLocal = async (
         bundleToPush: typeof localBundle,
@@ -869,8 +959,14 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         return false;
       };
 
-      if (!remoteRes.found || !remoteRes.authorized || !remoteRes.bundle) {
+      if (!remoteRes.found) {
         return await pushLocal(localBundle);
+      }
+
+      if (!remoteRes.bundle) {
+        setSyncStatus('synced');
+        setSyncError(null);
+        return true;
       }
 
       const remote = remoteRes.bundle;
@@ -899,7 +995,7 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
       const hasRemoteChanges = (remote.updatedAt || 0) > localTs;
 
-      if (hasRemoteChanges && hasLocalUnsyncedEdits) {
+      if (hasRemoteChanges && effectiveHasLocalEdits) {
         const merged = mergeUserBundles(localBundle, remote);
         applyPulledBundle(merged);
         return await pushLocal(merged, remote.updatedAt);
@@ -910,7 +1006,7 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         return true;
       }
 
-      if (hasLocalUnsyncedEdits || mode === 'full') {
+      if (effectiveHasLocalEdits || mode === 'full') {
         return await pushLocal(localBundle, localTs);
       }
 
@@ -928,18 +1024,20 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   const syncNow = useCallback(() => performSync('full'), [performSync]);
 
-  const scheduleDebouncedPush = useCallback((targetUserId: string) => {
-    const editTs = Date.now();
-    try {
-      localStorage.setItem(`mindflow_local_edit_${targetUserId}`, String(editTs));
-    } catch {}
+  const scheduleDebouncedPush = useCallback((targetUserId: string, isRetry = false) => {
+    if (!isRetry) {
+      const editTs = Date.now();
+      try {
+        localStorage.setItem(`mindflow_local_edit_${targetUserId}`, String(editTs));
+      } catch {}
+    }
 
     if (syncDebounceRef.current) clearTimeout(syncDebounceRef.current);
     syncDebounceRef.current = setTimeout(async () => {
       const uid = userIdRef.current;
       if (!uid) return;
       if (isSyncingRef.current) {
-        scheduleDebouncedPush(uid);
+        scheduleDebouncedPush(uid, true);
         return;
       }
       isSyncingRef.current = true;
@@ -956,14 +1054,18 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         if (res.conflict && res.remoteBundle) {
           const merged = mergeUserBundles(bundle, res.remoteBundle);
           const imported = dbService.importUserBundle(merged);
+          if (imported.id !== uid) {
+            userIdRef.current = imported.id;
+            applySyncedUser(imported);
+          }
           reloadLocalStateForUser(imported.id);
           const retry = await syncService.pushBundle(merged, res.remoteBundle.updatedAt);
           if (retry.ok) {
             const ts = retry.updatedAt || merged.updatedAt;
-            localStorage.setItem(`mindflow_sync_ts_${uid}`, String(ts));
-            const latestEdit = Number(localStorage.getItem(`mindflow_local_edit_${uid}`) || '0');
+            localStorage.setItem(`mindflow_sync_ts_${imported.id}`, String(ts));
+            const latestEdit = Number(localStorage.getItem(`mindflow_local_edit_${imported.id}`) || '0');
             if (latestEdit <= editBeforePush) {
-              localStorage.setItem(`mindflow_local_edit_${uid}`, String(ts));
+              localStorage.setItem(`mindflow_local_edit_${imported.id}`, String(ts));
             }
             setLastSyncedAt(ts);
             setSyncStatus('synced');
@@ -993,7 +1095,7 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         isSyncingRef.current = false;
       }
     }, 900);
-  }, [reloadLocalStateForUser]);
+  }, [applySyncedUser, reloadLocalStateForUser]);
 
   useEffect(() => {
     if (!activeUserId) return;
@@ -1011,7 +1113,7 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       if (document.visibilityState === 'visible') {
         performSync('poll');
       }
-    }, 8000);
+    }, 30000);
 
     const handleFocusPull = () => {
       if (document.visibilityState === 'visible') {
@@ -1045,13 +1147,13 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     if (dueCount > 0) {
       try {
         localStorage.setItem(key, today);
-        new Notification('MindFlow · Flashcards', {
-          body: settings.language === 'it'
-            ? `Hai ${dueCount} flashcard da ripassare oggi per mantenere la memoria al top!`
-            : `You have ${dueCount} flashcards due today to keep your retention high!`,
-          icon: '/icons/icon-192.png',
-        });
       } catch {}
+      void sendAppNotification('MindFlow · Flashcards', {
+        body: settings.language === 'it'
+          ? `Hai ${dueCount} flashcard da ripassare oggi per mantenere la memoria al top!`
+          : `You have ${dueCount} flashcards due today to keep your retention high!`,
+        icon: '/icons/icon-192.png',
+      });
     }
   }, [activeUserId, decks, settings.dailyFlashcardReminder, settings.notifications, settings.language]);
 
@@ -1229,13 +1331,18 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     let computedEnergy = Math.round(100 - (burnoutScore * 0.72) + Math.min(12, streak * 1.5));
     computedEnergy = Math.max(10, Math.min(100, computedEnergy));
 
-    // Memory Health
+    // Memory Health: backed by true average FSRS-5 Retrievability when reviewed cards exist!
     const latestAnyExamTs = simulatedExams.reduce((mx, ex) => Math.max(mx, ex.completedAt || 0), 0);
     const effectiveLastTs = Math.max(lastSessionTs, latestFlashcardTs, latestAnyExamTs);
     const hoursSinceLastActivity = effectiveLastTs > 0 ? Math.max(0, (now - effectiveLastTs) / (1000 * 60 * 60)) : 0;
     const hasActiveStudy = totalSessions > 0 || totalFlashcardReviews > 0 || simulatedExams.length > 0;
     let memoryHealth = 100;
-    if (hasActiveStudy) {
+    if (reviewedCards.length > 0) {
+      const avgRet =
+        reviewedCards.reduce((acc, c) => acc + getCardRetrievability(c, today), 0) / reviewedCards.length;
+      const recencyHealth = Math.max(20, Math.min(100, 100 - hoursSinceLastActivity * 1.4));
+      memoryHealth = Math.min(100, Math.max(15, Math.round(avgRet * 100 * 0.75 + recencyHealth * 0.25)));
+    } else if (hasActiveStudy) {
       memoryHealth = Math.max(15, 100 - (hoursSinceLastActivity * 1.8));
       if (streak >= 5) memoryHealth += 15;
       memoryHealth = Math.min(100, memoryHealth);
@@ -1256,28 +1363,11 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     const streakBonus = Math.min(20, streak * 5);
     const disciplineScore = Math.min(100, Math.round((taskRatio * 0.8) + streakBonus));
 
-    // Real Exam Weighted Average
-    const gradedTests = tests.filter(t => ((t.grade !== undefined && t.grade !== null) || t.cumLaude) && t.type !== 'simulation');
-    let weightedSum = 0;
-    let totalWeights = 0;
-    let highGradesCount = 0;
-
-    gradedTests.forEach(t => {
-      const max = Number(t.maxScore) && Number(t.maxScore) > 0 ? Number(t.maxScore) : 30;
-      let gradeVal = 0;
-      if (t.cumLaude) gradeVal = max;
-      else if (t.grade !== undefined && t.grade !== null) gradeVal = Number(t.grade);
-
-      const normalizedGrade = (gradeVal / max) * 30;
-      if (normalizedGrade >= 25) highGradesCount++;
-
-      const weight = Number(t.cfu ?? 6);
-      if (weight > 0) {
-        weightedSum += normalizedGrade * weight;
-        totalWeights += weight;
-      }
-    });
-    const averageGrade = totalWeights > 0 ? weightedSum / totalWeights : 0;
+    // Real Exam Weighted Average (unified with Stats.tsx via utils/gpa.ts!)
+    const gpaSummary = computeWeightedGPA(tests);
+    const gradedTests = gpaSummary.gradedTests;
+    const highGradesCount = gpaSummary.highGradesCount;
+    const averageGrade = gpaSummary.average30;
 
     const gradedSims = simulatedExams.filter(s => s.grade !== undefined && s.grade !== null && !isNaN(Number(s.grade)));
     const avgSimScorePct = gradedSims.length > 0
@@ -1286,10 +1376,7 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
     let flashcardRetentionPct: number | null = null;
     if (reviewedCards.length > 0) {
-      const avgEase = reviewedCards.reduce((acc, c) => acc + (Number(c.easeFactor) || 2.5), 0) / reviewedCards.length;
-      const masteredRatio = reviewedCards.filter(c => (c.repetitions || 0) >= 2).length / reviewedCards.length;
-      const easeNormalized = Math.max(0, Math.min(1, (avgEase - 1.3) / 1.4));
-      flashcardRetentionPct = Math.round(Math.min(100, easeNormalized * 65 + masteredRatio * 35));
+      flashcardRetentionPct = computeTrueRetention(allCards).pct;
     }
 
     let attentionMetric = 0;
@@ -1337,21 +1424,36 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       ? Math.round(effSignals.reduce((acc, s) => acc + s.val * s.w, 0) / effSignals.reduce((acc, s) => acc + s.w, 0))
       : 0;
 
-    const allStudyTimestamps: number[] = [];
-    completedSessions.forEach(s => { if (s.timestamp) allStudyTimestamps.push(s.timestamp); });
-    allCards.forEach(c => { if (c.lastReviewedAt) allStudyTimestamps.push(c.lastReviewedAt); });
-    simulatedExams.forEach(ex => { if (ex.completedAt) allStudyTimestamps.push(ex.completedAt); });
+    // Chronotype weighting: bucket flashcard reviews by (date + hour) so one 50-card review session = 1 time slot instead of outweighing 50 focus sessions!
+    const allStudyHours: number[] = [];
+    completedSessions.forEach(s => { if (s.timestamp) allStudyHours.push(new Date(s.timestamp).getHours()); });
+    simulatedExams.forEach(ex => { if (ex.completedAt) allStudyHours.push(new Date(ex.completedAt).getHours()); });
+    const cardHourBuckets = new Set<string>();
+    allCards.forEach(c => {
+      if (Array.isArray(c.reviewLog) && c.reviewLog.length > 0) {
+        c.reviewLog.forEach(entry => {
+          const d = new Date(entry.ts);
+          cardHourBuckets.add(`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}-${d.getHours()}`);
+        });
+      } else if (c.lastReviewedAt) {
+        const d = new Date(c.lastReviewedAt);
+        cardHourBuckets.add(`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}-${d.getHours()}`);
+      }
+    });
+    cardHourBuckets.forEach(key => {
+      const hr = Number(key.split('-').pop());
+      if (Number.isFinite(hr)) allStudyHours.push(hr);
+    });
 
     let chronotype: StudyDNA['chronotype'] = 'Undetermined';
-    if (allStudyTimestamps.length >= 2) {
+    if (allStudyHours.length >= 2) {
       let morning = 0, afternoon = 0, night = 0;
-      allStudyTimestamps.forEach(ts => {
-        const h = new Date(ts).getHours();
+      allStudyHours.forEach(h => {
         if (h >= 5 && h < 12) morning++;
         else if (h >= 12 && h < 19) afternoon++;
         else night++;
       });
-      const totalTs = allStudyTimestamps.length;
+      const totalTs = allStudyHours.length;
       if (morning / totalTs >= 0.45) chronotype = 'Morning Lark';
       else if (night / totalTs >= 0.45) chronotype = 'Night Owl';
       else if (afternoon / totalTs >= 0.45) chronotype = 'Afternoon Power';
@@ -1721,6 +1823,7 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     const next = current.filter(d => d.id !== id);
     dbService.setVaultDocuments(uid, next);
     setVaultDocuments(next);
+    void syncService.deleteVaultBlobCloud(id);
   }, []);
 
   // --- CRUD: QUIZ ATTEMPTS & CALIBRATION ---
@@ -1800,12 +1903,13 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     const uid = userIdRef.current;
     if (!uid) return;
     const current = dbService.getFlashcardDecks(uid);
+    const now = Date.now();
     const next = current.map(d =>
       d.id === deckId
         ? {
             ...d,
-            cards: d.cards.map(c => c.id === cardId ? { ...c, ...updates } : c),
-            updatedAt: Date.now()
+            cards: d.cards.map(c => c.id === cardId ? { ...c, ...updates, updatedAt: now } : c),
+            updatedAt: now
           }
         : d
     );
@@ -1854,6 +1958,11 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           }
           baseDates.push(today);
           const trimmedDates = baseDates.length > 500 ? baseDates.slice(-500) : baseDates;
+          const prevLog = Array.isArray(c.reviewLog) ? c.reviewLog : [];
+          const nextLog = [
+            ...prevLog,
+            { date: today, rating, ...(confidence ? { confidence } : {}), ts: Date.now() },
+          ].slice(-200);
           updatedCard = {
             ...calculateFSRS(c, rating, today, {
               targetRetention: settingsRef.current.targetRetention ?? 0.90,
@@ -1862,6 +1971,7 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
               confidence,
             }),
             reviewDates: trimmedDates,
+            reviewLog: nextLog,
           };
           return updatedCard;
         })
@@ -1900,27 +2010,6 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     setIsFocusSessionActive(false);
     try { localStorage.setItem('mindflow_focus_session', 'false'); } catch {}
   }, []);
-
-  // --- GLOBAL KEYBOARD SHORTCUTS ---
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (isSettingsOpen) { setIsSettingsOpen(false); return; }
-        if (isSoundMenuOpen) { setIsSoundMenuOpen(false); return; }
-        if (timerRef.current.isVisible) {
-          setTimer(prev => ({ ...prev, isVisible: false }));
-          return;
-        }
-        if (isFocusSessionActive) { exitFocusSession(); }
-      }
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'f' || e.key === 'F')) {
-        e.preventDefault();
-        toggleFocusSession();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isFocusSessionActive, isSettingsOpen, isSoundMenuOpen, exitFocusSession, toggleFocusSession]);
 
   // --- CHAT ACTIONS (ALL MEMOIZED) ---
   const createNewChatSession = useCallback(async (title: string) => {
@@ -2001,10 +2090,8 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   // --- UNIFIED DRIFT-PROOF GLOBAL TIMER ENGINE ---
   const sendGlobalNotification = useCallback((title: string, body: string) => {
-    if (settingsRef.current.notifications && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-      try {
-        new Notification(title, { body, icon: '/icons/icon-192.png' });
-      } catch {}
+    if (settingsRef.current.notifications) {
+      void sendAppNotification(title, { body, icon: '/icons/icon-192.png' });
     }
   }, []);
 
@@ -2131,11 +2218,19 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   }, [toggleSound, stopAllAudioElements]);
 
   const pauseTimer = useCallback(() => {
+    if (timerRef.current.isActive && settingsRef.current.autoPlaySoundInFocus && isSoundPlayingRef.current) {
+      stopAllAudioElements();
+      setIsSoundPlaying(false);
+    }
     setTimer(prev => (prev.isActive ? { ...prev, isActive: false, endTime: undefined } : prev));
-  }, []);
+  }, [stopAllAudioElements]);
 
   const resetTimer = useCallback(() => {
     const s = settingsRef.current;
+    if (s.autoPlaySoundInFocus && isSoundPlayingRef.current) {
+      stopAllAudioElements();
+      setIsSoundPlaying(false);
+    }
     setTimer(prev => {
       const dur = prev.mode === 'focus' ? s.focusDuration : prev.mode === 'shortBreak' ? s.shortBreakDuration : s.longBreakDuration;
       return {
@@ -2146,7 +2241,7 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         endTime: undefined,
       };
     });
-  }, []);
+  }, [stopAllAudioElements]);
 
   const addMinutesToTimer = useCallback((minutes: number) => {
     const deltaSeconds = minutes * 60;
@@ -2185,6 +2280,41 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     }));
   }, []);
 
+  // --- GLOBAL KEYBOARD SHORTCUTS ---
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
+        if (isSettingsOpen) { setIsSettingsOpen(false); return; }
+        if (isSoundMenuOpen) { setIsSoundMenuOpen(false); return; }
+        if (timerRef.current.isVisible) {
+          setTimer(prev => ({ ...prev, isVisible: false }));
+          return;
+        }
+        if (isFocusSessionActive) { exitFocusSession(); }
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey) {
+        const k = e.key.toLowerCase();
+        if (k === 'f') {
+          e.preventDefault();
+          toggleFocusSession();
+        } else if (k === 't') {
+          e.preventDefault();
+          toggleTimer();
+        } else if (k === 's') {
+          e.preventDefault();
+          toggleSound();
+        } else if (k === 'n') {
+          e.preventDefault();
+          window.dispatchEvent(new CustomEvent('mindflow-open-quick-task'));
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isFocusSessionActive, isSettingsOpen, isSoundMenuOpen, exitFocusSession, toggleFocusSession, toggleTimer, toggleSound]);
+
   // --- GAMIFICATION (MEMOIZED) ---
   const getAllBadges = useCallback(() => {
     const all: Badge[] = [];
@@ -2221,15 +2351,15 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     drafts, updateDraft,
     isSoundMenuOpen, setIsSoundMenuOpen, currentSound, setCurrentSound, isSoundPlaying, setIsSoundPlaying,
     activeSounds, isMixMode, setIsMixMode, soundVolume, setSoundVolume, soundLoading, soundError,
-    soundTimerDuration, soundTimeLeft, setSoundTimerDuration,
-    playSound, toggleSound, setLayerVolume, applySoundPreset, saveCustomSoundMix, deleteCustomSoundMix, stopAudio,
+    soundTimerDuration, setSoundTimerDuration,
+    playSound, toggleSound, keepOnlySound, setLayerVolume, applySoundPreset, saveCustomSoundMix, deleteCustomSoundMix, stopAudio,
     syncStatus, syncBackend, syncLanUrls, syncServerOutdated, syncError, lastSyncedAt, syncNow,
     getAllBadges, triggerEasterEgg, markBrainstormUsed,
     t
   }), [
     tasks, tests, projects, sessions, decks, vaultDocuments, quizAttempts, calibrationLog, stats,
     isFocusSessionActive, chatSessions, currentChatSessionId, currentChatHistory, settings, isSettingsOpen, drafts,
-    isSoundMenuOpen, currentSound, isSoundPlaying, activeSounds, isMixMode, soundVolume, soundLoading, soundError, soundTimerDuration, soundTimeLeft,
+    isSoundMenuOpen, currentSound, isSoundPlaying, activeSounds, isMixMode, soundVolume, soundLoading, soundError, soundTimerDuration,
     syncStatus, syncBackend, syncLanUrls, syncServerOutdated, syncError, lastSyncedAt, syncNow,
     addTasks, addTask, updateTaskTitle, updateTaskPriority, updateTaskDate, toggleTaskComplete, deleteTask, clearCompletedTasks, batchUpdateTasks, reorderTasks,
     addTests, addTest, updateTest, deleteTest,
@@ -2241,13 +2371,13 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     toggleFocusSession, setFocusSessionActive, exitFocusSession,
     createNewChatSession, selectChatSession, deleteChatSession, renameChatSession, updateChatSessionMeta, addChatMessage, clearChat,
     updateSettings, importDatabase, exportJSON, importJSON, compressDatabase, getStorageUsage, getFullStorageQuota, updateDraft,
-    setSoundVolume, setSoundTimerDuration, playSound, toggleSound, setLayerVolume, applySoundPreset, saveCustomSoundMix, deleteCustomSoundMix, stopAudio,
+    setSoundVolume, setSoundTimerDuration, playSound, toggleSound, keepOnlySound, setLayerVolume, applySoundPreset, saveCustomSoundMix, deleteCustomSoundMix, stopAudio,
     getAllBadges, triggerEasterEgg, markBrainstormUsed, t
   ]);
 
   const timerValue = useMemo(() => ({
-    timer, setTimerVisibility, toggleTimer, pauseTimer, resetTimer, addMinutesToTimer, setTimerMode, setActiveFocusTarget
-  }), [timer, setTimerVisibility, toggleTimer, pauseTimer, resetTimer, addMinutesToTimer, setTimerMode, setActiveFocusTarget]);
+    timer, soundTimeLeft, setTimerVisibility, toggleTimer, pauseTimer, resetTimer, addMinutesToTimer, setTimerMode, setActiveFocusTarget
+  }), [timer, soundTimeLeft, setTimerVisibility, toggleTimer, pauseTimer, resetTimer, addMinutesToTimer, setTimerMode, setActiveFocusTarget]);
 
   return (
     <StudyContext.Provider value={studyValue}>

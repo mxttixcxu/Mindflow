@@ -13,6 +13,12 @@
     <link rel="manifest" href="/manifest.json" />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400;1,700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
     <meta property="og:title" content="MindFlow" />
     <meta property="og:description" content="An AI-powered study companion implementing Retrospective Revision, FSRS-5 Flashcards, Oral Exams and Visual Process Mapping methodologies." />
     <style>
@@ -71,6 +77,41 @@
     </style>
   </head>
   <body>
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem('mindflow_theme') || 'dark';
+          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var eff = pref === 'system' ? (prefersDark ? 'dark' : 'light') : pref;
+          var themeColor = '#0b0b0b';
+          var statusBar = 'black-translucent';
+          if (eff === 'light') {
+            document.body.classList.add('light-mode');
+            themeColor = '#f4f7fb';
+            statusBar = 'default';
+          } else if (eff === 'oled') {
+            document.body.classList.add('oled-mode');
+            themeColor = '#000000';
+          } else if (eff === 'sepia') {
+            document.body.classList.add('sepia-mode');
+            themeColor = '#f5efe0';
+            statusBar = 'default';
+          }
+          var accent = localStorage.getItem('mindflow_accent');
+          if (accent) document.documentElement.setAttribute('data-accent', accent);
+          var fScale = localStorage.getItem('mindflow_font_scale');
+          if (fScale) document.documentElement.setAttribute('data-font-scale', fScale);
+          var fFam = localStorage.getItem('mindflow_font_family');
+          if (fFam) document.documentElement.setAttribute('data-font-family', fFam);
+          var lang = localStorage.getItem('mindflow_lang');
+          if (lang === 'en' || lang === 'it') document.documentElement.lang = lang;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', themeColor);
+          var appleMeta = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+          if (appleMeta) appleMeta.setAttribute('content', statusBar);
+        } catch (e) {}
+      })();
+    </script>
     <div id="root"></div>
     <script type="module" src="/index.tsx"></script>
   </body>

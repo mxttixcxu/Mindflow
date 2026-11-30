@@ -110,36 +110,77 @@ const CalendarWidget: React.FC<CalendarWidgetProps> = ({ onDaySelect }) => {
   const today = new Date();
   const todayStr = formatDateStr(today);
 
-  const getEventsForDateStr = (dateStr: string) => {
-    const dayTasks = tasks
-      .filter(task => task.date && task.date !== 'null' && normalizeDate(task.date) === dateStr)
-      .sort((a, b) => {
+  // Pre-index all calendar entities by YYYY-MM-DD so Month/Week/Agenda cells do O(1) lookups!
+  const eventsIndex = useMemo(() => {
+    const tasksByDate = new Map<string, Task[]>();
+    const testsByDate = new Map<string, Test[]>();
+    const projectsByDate = new Map<string, typeof projects>();
+    const sessionsByDate = new Map<string, Session[]>();
+    const dueCardsByDate = new Map<string, number>();
+
+    for (const task of tasks) {
+      if (!task.date || task.date === 'null') continue;
+      const key = normalizeDate(task.date);
+      const list = tasksByDate.get(key);
+      if (list) list.push(task);
+      else tasksByDate.set(key, [task]);
+    }
+    const pVal = { high: 0, medium: 1, low: 2 };
+    tasksByDate.forEach((list) => {
+      list.sort((a, b) => {
         if (a.completed !== b.completed) return a.completed ? 1 : -1;
-        const pVal = { high: 0, medium: 1, low: 2 };
         const diff = pVal[a.priority || 'medium'] - pVal[b.priority || 'medium'];
         return diff !== 0 ? diff : (a.order ?? 0) - (b.order ?? 0);
       });
+    });
 
-    const dayTests = tests.filter(test => test.type !== 'simulation' && test.date && normalizeDate(test.date) === dateStr);
-    const dayProjects = projects.filter(proj => proj.deadline && normalizeDate(proj.deadline) === dateStr && !proj.completed);
-    const daySessions = sessions.filter(s => s.date && normalizeDate(s.date) === dateStr);
+    for (const test of tests) {
+      if (test.type === 'simulation' || !test.date) continue;
+      const key = normalizeDate(test.date);
+      const list = testsByDate.get(key);
+      if (list) list.push(test);
+      else testsByDate.set(key, [test]);
+    }
 
-    // Count flashcards due on this specific day (or overdue if viewing today)
-    const dueCardsCount = decks.reduce((acc, deck) => {
-      return acc + deck.cards.filter(c => {
-        if (!c.nextReviewDate) return dateStr === todayStr;
-        if (dateStr === todayStr) return c.nextReviewDate <= todayStr;
-        return c.nextReviewDate === dateStr;
-      }).length;
-    }, 0);
+    for (const proj of projects) {
+      if (!proj.deadline || proj.completed) continue;
+      const key = normalizeDate(proj.deadline);
+      const list = projectsByDate.get(key);
+      if (list) list.push(proj);
+      else projectsByDate.set(key, [proj]);
+    }
 
-    return { dayTasks, dayTests, dayProjects, daySessions, dueCardsCount, dateStr };
-  };
+    for (const s of sessions) {
+      if (!s.date) continue;
+      const key = normalizeDate(s.date);
+      const list = sessionsByDate.get(key);
+      if (list) list.push(s);
+      else sessionsByDate.set(key, [s]);
+    }
 
-  const handleDayOpen = (date: Date) => {
+    for (const deck of decks) {
+      for (const c of deck.cards) {
+        const target = !c.nextReviewDate || c.nextReviewDate <= todayStr ? todayStr : c.nextReviewDate;
+        dueCardsByDate.set(target, (dueCardsByDate.get(target) || 0) + 1);
+      }
+    }
+
+    return { tasksByDate, testsByDate, projectsByDate, sessionsByDate, dueCardsByDate };
+  }, [tasks, tests, projects, sessions, decks, todayStr]);
+
+  const getEventsForDateStr = (dateStr: string) => ({
+    dayTasks: eventsIndex.tasksByDate.get(dateStr) || [],
+    dayTests: eventsIndex.testsByDate.get(dateStr) || [],
+    dayProjects: eventsIndex.projectsByDate.get(dateStr) || [],
+    daySessions: eventsIndex.sessionsByDate.get(dateStr) || [],
+    dueCardsCount: eventsIndex.dueCardsByDate.get(dateStr) || 0,
+    dateStr,
+  });
+
+  const handleDayOpen = (date: Date, forceModal = false) => {
     setMobileSelectedDate(date);
     setIsSoundMenuOpen(false);
-    if (typeof window !== 'undefined' && window.innerWidth >= 640) {
+    if (forceModal || (typeof window !== 'undefined' && window.innerWidth >= 640)) {
       setSelectedDate(date);
       setModalTaskTitle('');
       setModalPriority('medium');
@@ -260,11 +301,18 @@ const CalendarWidget: React.FC<CalendarWidgetProps> = ({ onDaySelect }) => {
   const agendaDays = useMemo(() => {
     return Array.from({ length: 21 }, (_, i) => {
       const dStr = addDaysToLocalDate(todayStr, i);
-      const ev = getEventsForDateStr(dStr);
+      const ev = {
+        dayTasks: eventsIndex.tasksByDate.get(dStr) || [],
+        dayTests: eventsIndex.testsByDate.get(dStr) || [],
+        dayProjects: eventsIndex.projectsByDate.get(dStr) || [],
+        daySessions: eventsIndex.sessionsByDate.get(dStr) || [],
+        dueCardsCount: eventsIndex.dueCardsByDate.get(dStr) || 0,
+        dateStr: dStr,
+      };
       const total = ev.dayTests.length + ev.dayProjects.length + ev.dayTasks.length + ev.daySessions.length + (ev.dueCardsCount > 0 ? 1 : 0);
-      return { dateStr: dStr, total, ...ev };
+      return { total, ...ev };
     }).filter(d => d.total > 0 || d.dateStr === todayStr);
-  }, [todayStr, tasks, tests, projects, sessions, decks]);
+  }, [todayStr, eventsIndex]);
 
   const isCurrentMonth = today.getFullYear() === year && today.getMonth() === month;
   const selectedEvents = selectedDate ? getEventsForDateStr(formatDateStr(selectedDate)) : null;
@@ -281,12 +329,12 @@ const CalendarWidget: React.FC<CalendarWidgetProps> = ({ onDaySelect }) => {
           <div onClick={closeModal} className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm p-0 sm:p-4 animate-fade-in">
             <div onClick={(e) => e.stopPropagation()} className="bg-[var(--bg-card)] w-full max-w-md rounded-t-3xl sm:rounded-2xl border-t sm:border border-[var(--border)] shadow-2xl overflow-hidden flex flex-col max-h-[85dvh]">
               <div className="w-10 h-1 rounded-full bg-[var(--border)] mx-auto mt-2.5 sm:hidden" />
-              <div className="px-5 py-3.5 sm:p-4 border-b border-[var(--border)] flex justify-between items-center bg-[var(--bg-card)]">
-                <h3 className="text-base sm:text-lg font-bold text-[var(--text-main)] flex items-center gap-2 capitalize truncate pr-2">
+              <div className="px-5 py-3.5 sm:p-4 border-b border-[var(--border)] flex justify-between items-center gap-2 bg-[var(--bg-card)]">
+                <h3 className="text-base sm:text-lg font-bold text-[var(--text-main)] flex items-center gap-2 capitalize min-w-0 flex-1 overflow-hidden">
                   <CalIcon size={18} className="text-violet-500 shrink-0" />
-                  <span className="truncate">{selectedDate.toLocaleDateString(locale, { weekday: 'long', month: 'long', day: 'numeric' })}</span>
+                  <span className="truncate min-w-0">{selectedDate.toLocaleDateString(locale, { weekday: 'long', month: 'long', day: 'numeric' })}</span>
                 </h3>
-                <button onClick={closeModal} className="p-2 hover:bg-[var(--bg-input)] rounded-full text-[var(--text-muted)] hover:text-[var(--text-main)]" aria-label="Close">
+                <button onClick={closeModal} className="p-2 hover:bg-[var(--bg-input)] rounded-full text-[var(--text-muted)] hover:text-[var(--text-main)] shrink-0" aria-label="Close">
                   <X size={20} />
                 </button>
               </div>
@@ -295,12 +343,12 @@ const CalendarWidget: React.FC<CalendarWidgetProps> = ({ onDaySelect }) => {
                 {selectedEvents.dueCardsCount > 0 && (
                   <button
                     onClick={() => { closeModal(); navigate('/cards', { state: { startInterleaved: true } }); }}
-                    className="w-full p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 hover:bg-emerald-500/15 flex items-center justify-between text-left transition-colors"
+                    className="w-full p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 hover:bg-emerald-500/15 flex items-center justify-between gap-2 text-left transition-colors"
                   >
-                    <span className="flex items-center gap-2 text-xs font-bold text-emerald-400">
-                      <Layers size={15} /> {selectedEvents.dueCardsCount} {isItalian ? 'Flashcard FSRS in scadenza' : 'FSRS Flashcards due'}
+                    <span className="flex items-center gap-2 text-xs font-bold text-emerald-700 dark:text-emerald-400 min-w-0">
+                      <Layers size={15} className="shrink-0" /> <span className="truncate">{selectedEvents.dueCardsCount} {isItalian ? 'Flashcard FSRS in scadenza' : 'FSRS Flashcards due'}</span>
                     </span>
-                    <span className="text-[11px] font-bold text-emerald-300">{isItalian ? 'Studia →' : 'Study →'}</span>
+                    <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 shrink-0">{isItalian ? 'Studia →' : 'Study →'}</span>
                   </button>
                 )}
 
@@ -495,7 +543,7 @@ const CalendarWidget: React.FC<CalendarWidgetProps> = ({ onDaySelect }) => {
                                       className={`appearance-none cursor-pointer text-[9.5px] pl-4 pr-3.5 py-0.5 rounded outline-none max-w-[165px] truncate transition-colors ${
                                         linkedExamTitle
                                           ? 'font-medium bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/25 hover:bg-rose-500/20'
-                                          : 'border border-dashed border-[var(--border)] text-[var(--text-muted)] hover:text-rose-500 hover:border-rose-500/40 bg-transparent hover:bg-rose-500/5 opacity-70 group-hover:opacity-100'
+                                          : 'border border-dashed border-[var(--border)] text-[var(--text-muted)] hover:text-rose-500 hover:border-rose-500/40 bg-transparent hover:bg-rose-500/5 opacity-70 group-hover:opacity-100 group-focus-within:opacity-100'
                                       }`}
                                     >
                                       <option value="">
@@ -546,7 +594,7 @@ const CalendarWidget: React.FC<CalendarWidgetProps> = ({ onDaySelect }) => {
                                   </button>
                                 </>
                               )}
-                              <button onClick={() => handleDeleteTaskWithUndo(task)} className="opacity-100 sm:opacity-0 sm:group-hover:opacity-100 text-rose-500 p-1 hover:bg-rose-500/10 rounded">
+                              <button onClick={() => handleDeleteTaskWithUndo(task)} className="opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 text-rose-500 p-1 hover:bg-rose-500/10 rounded">
                                 <Trash2 size={14} />
                               </button>
                             </div>
@@ -727,12 +775,12 @@ const CalendarWidget: React.FC<CalendarWidgetProps> = ({ onDaySelect }) => {
                     node: (
                       <div
                         title={task.title}
-                        className={`shrink-0 text-[10px] leading-tight px-1 py-0.5 truncate flex items-center gap-1.5 rounded ${
+                        className={`shrink-0 text-[10px] leading-tight px-1 py-0.5 flex items-center gap-1.5 rounded min-w-0 overflow-hidden ${
                           task.completed ? 'text-[var(--text-muted)] line-through opacity-60' : 'text-[var(--text-main)]'
                         }`}
                       >
                         <div className={`min-w-[4px] h-[4px] rounded-full shrink-0 ${task.completed ? 'bg-[var(--text-muted)]' : getPriorityColor(task.priority)}`} />
-                        <span className="truncate">{task.title}</span>
+                        <span className="truncate min-w-0">{task.title}</span>
                       </div>
                     ),
                   });
@@ -752,7 +800,7 @@ const CalendarWidget: React.FC<CalendarWidgetProps> = ({ onDaySelect }) => {
                     className={`h-12 sm:h-32 md:h-40 border-r border-b border-[var(--border)]/60 p-1 sm:p-1.5 transition-colors hover:bg-[var(--bg-hover)] relative group cursor-pointer flex flex-col items-center justify-center sm:items-stretch sm:justify-start overflow-hidden ${isToday ? 'sm:bg-violet-500/5' : ''} ${isMobileSelected ? 'bg-violet-500/10 sm:bg-transparent' : ''}`}
                   >
                     <div className="flex justify-center sm:justify-between items-center sm:items-start sm:mb-1 sm:px-1 w-full shrink-0">
-                      <span className={`text-xs font-mono font-bold w-7 h-7 sm:w-6 sm:h-6 flex items-center justify-center rounded-full ${isToday ? 'bg-violet-500 text-white shadow-sm' : isMobileSelected ? 'ring-2 ring-violet-400 bg-violet-500/20 text-violet-300 sm:ring-0 sm:bg-transparent sm:text-[var(--text-muted)]' : 'text-[var(--text-main)] sm:text-[var(--text-muted)]'}`}>
+                      <span className={`text-xs font-mono font-bold w-7 h-7 sm:w-6 sm:h-6 flex items-center justify-center rounded-full ${isToday ? 'bg-violet-500 text-white shadow-sm' : isMobileSelected ? 'ring-2 ring-violet-400 bg-violet-500/20 text-violet-700 dark:text-violet-300 sm:ring-0 sm:bg-transparent sm:text-[var(--text-muted)]' : 'text-[var(--text-main)] sm:text-[var(--text-muted)]'}`}>
                         {day}
                       </span>
                       {dueCardsCount > 0 && (
@@ -800,7 +848,7 @@ const CalendarWidget: React.FC<CalendarWidgetProps> = ({ onDaySelect }) => {
               const ev = getEventsForDateStr(dStr);
               const isToday = dStr === todayStr;
               return (
-                <div key={dStr} onClick={() => handleDayOpen(d)} className={`p-3 min-h-[120px] sm:min-h-[340px] cursor-pointer hover:bg-[var(--bg-hover)]/40 transition-colors space-y-2 ${isToday ? 'bg-violet-500/5' : ''}`}>
+                <div key={dStr} onClick={() => handleDayOpen(d, true)} className={`p-3 min-h-[120px] sm:min-h-[340px] cursor-pointer hover:bg-[var(--bg-hover)]/40 transition-colors space-y-2 ${isToday ? 'bg-violet-500/5' : ''}`}>
                   <div className="flex items-center justify-between">
                     <span className={`text-xs font-bold capitalize ${isToday ? 'text-violet-400' : 'text-[var(--text-main)]'}`}>
                       {d.toLocaleDateString(locale, { weekday: 'short', day: 'numeric' })}
@@ -848,20 +896,20 @@ const CalendarWidget: React.FC<CalendarWidgetProps> = ({ onDaySelect }) => {
                   <div className="flex items-center justify-between">
                     <h3 className={`text-sm font-bold capitalize ${isToday ? 'text-violet-400' : 'text-[var(--text-main)]'}`}>
                       {dt.toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'long' })}
-                      {isToday && <span className="ml-2 text-[10px] font-mono px-2 py-0.5 rounded-full bg-violet-500/20 text-violet-300">{t('tasks.today')}</span>}
+                      {isToday && <span className="ml-2 text-[10px] font-mono px-2 py-0.5 rounded-full bg-violet-500/20 text-violet-700 dark:text-violet-300">{t('tasks.today')}</span>}
                     </h3>
                     {day.dueCardsCount > 0 && (
-                      <button onClick={() => navigate('/cards', { state: { startInterleaved: true } })} className="text-[11px] font-mono px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25">
+                      <button onClick={() => navigate('/cards', { state: { startInterleaved: true } })} className="text-[11px] font-mono px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/25 shrink-0">
                         🃏 {day.dueCardsCount} {isItalian ? 'flashcard' : 'cards'}
                       </button>
                     )}
                   </div>
                   <div className="grid sm:grid-cols-2 gap-2">
                     {day.dayTests.map(test => (
-                      <button key={test.id} onClick={() => navigate('/overview')} className="text-left p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-xs font-bold text-rose-300">🎓 {test.title}</button>
+                      <button key={test.id} onClick={() => navigate('/overview')} className="text-left p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-xs font-bold text-rose-700 dark:text-rose-300 truncate">🎓 {test.title}</button>
                     ))}
                     {day.dayProjects.map(p => (
-                      <button key={p.id} onClick={() => navigate('/overview')} className="text-left p-2.5 rounded-xl bg-violet-500/10 border border-violet-500/25 text-xs font-bold text-violet-300">📁 {p.title}</button>
+                      <button key={p.id} onClick={() => navigate('/overview')} className="text-left p-2.5 rounded-xl bg-violet-500/10 border border-violet-500/25 text-xs font-bold text-violet-700 dark:text-violet-300 truncate">📁 {p.title}</button>
                     ))}
                     {day.daySessions.map(s => {
                       const linkedExamTitle = s.testId ? realExamById.get(s.testId) : undefined;
@@ -917,7 +965,9 @@ const CalendarWidget: React.FC<CalendarWidgetProps> = ({ onDaySelect }) => {
 
         {/* Legend */}
         <div className="px-4 py-2.5 border-t border-[var(--border)] flex flex-wrap gap-3 sm:gap-4 text-[10px] text-[var(--text-muted)] justify-between sm:justify-end">
-          <span className="sm:hidden text-[10px] opacity-60">{isItalian ? '← Scorri per cambiare mese →' : '← Swipe to switch month →'}</span>
+          {viewMode === 'month' && (
+            <span className="sm:hidden text-[10px] opacity-60">{isItalian ? '← Scorri per cambiare mese →' : '← Swipe to switch month →'}</span>
+          )}
           <div className="flex flex-wrap items-center gap-3 sm:gap-4">
             <span className="flex items-center gap-1"><Circle size={7} className="fill-rose-500 text-rose-500" /> {t('calendar.legend.exams')}</span>
             <span className="flex items-center gap-1"><Circle size={7} className="fill-violet-500 text-violet-500" /> {t('calendar.legend.projects')}</span>

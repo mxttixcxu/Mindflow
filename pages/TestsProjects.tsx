@@ -27,7 +27,8 @@ const TestsProjects = () => {
   const { showToast, confirmDialog } = useUI();
   const navigate = useNavigate();
   const isIt = settings.language === 'it';
-  const isLight = settings.theme === 'light' || settings.theme === 'sepia';
+  const prefersDark = typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+  const isLight = settings.theme === 'light' || settings.theme === 'sepia' || (settings.theme === 'system' && !prefersDark);
 
   const [activeMenu, setActiveMenu] = useState<{ type: 'test' | 'project'; id: string } | null>(null);
   const [editingItem, setEditingItem] = useState<{
@@ -298,11 +299,20 @@ const TestsProjects = () => {
     }
     setPlanningRetroFor(test.id);
     try {
+      const todayIso = getLocalDate();
+      const existingBusyDates: Record<string, number> = {};
+      tasks.forEach(tk => {
+        if (!tk.completed && tk.date && tk.date >= todayIso) {
+          const d = normalizeDate(tk.date);
+          existingBusyDates[d] = (existingBusyDates[d] || 0) + 1;
+        }
+      });
       const plan = await generateRetrospectivePlan({
         examTitle: test.title,
         subject: test.subject,
         examDate: test.date,
         syllabus: topics.map(tp => ({ title: tp.title, confidence: tp.confidence })),
+        existingBusyDates,
         chronotype: stats.dna.chronotype,
         burnoutRisk: stats.dna.burnoutRisk,
         language: settings.language,
@@ -326,6 +336,7 @@ const TestsProjects = () => {
           durationMinutes: Math.max(15, Math.min(90, Number(s.durationMinutes) || 35)),
           testId: test.id,
           completed: false,
+          ...(s.method ? { preSession: { when: '', method: s.method, why: s.title } } : {}),
         });
       });
 
@@ -439,18 +450,7 @@ const TestsProjects = () => {
     const dlBg = isLight ? '#fff1f2' : '#1f1215';
     const dlText = isLight ? '#be123c' : '#fda4af';
 
-    let code = `%%{
-      init: {
-        'theme': 'base',
-        'themeVariables': {
-          'primaryColor': '${rootBg}',
-          'primaryTextColor': '${rootText}',
-          'primaryBorderColor': '#7c3aed',
-          'lineColor': '#7c3aed'
-        }
-      }
-    }%%
-    flowchart TD
+    let code = `flowchart TD
     classDef root fill:${rootBg},stroke:#7c3aed,stroke-width:2px,color:${rootText},rx:6,ry:6;
     classDef deadline fill:${dlBg},stroke:#e11d48,stroke-width:1px,color:${dlText},stroke-dasharray: 5 5,rx:20,ry:20;
     classDef task fill:${taskBg},stroke:${taskBorder},stroke-width:1px,color:${taskText},rx:4,ry:4;
@@ -660,7 +660,7 @@ const TestsProjects = () => {
               <button
                 key={d.id}
                 onClick={() => navigate('/cards', { state: { openDeckId: d.id } })}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-violet-500/10 hover:bg-violet-500/20 border border-violet-500/25 text-[11px] text-violet-300 font-medium transition-colors"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-violet-500/10 hover:bg-violet-500/20 border border-violet-500/25 text-[11px] text-violet-700 dark:text-violet-300 font-medium transition-colors"
               >
                 <BookOpen size={11} />
                 <span className="truncate max-w-[140px]">{d.title}</span>
@@ -723,7 +723,7 @@ const TestsProjects = () => {
               </button>
               <button
                 onClick={() => navigate('/cards', { state: { testId: test.id, testTitle: test.title, openOral: true } })}
-                className="text-xs font-bold py-2 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 text-violet-300 border border-violet-500/30 flex items-center justify-center gap-1.5 transition-colors"
+                className="text-xs font-bold py-2 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 text-violet-700 dark:text-violet-300 border border-violet-500/30 flex items-center justify-center gap-1.5 transition-colors"
               >
                 🎙️ {isIt ? 'Orale AI' : 'Oral AI'}
               </button>
@@ -737,7 +737,7 @@ const TestsProjects = () => {
             <button
               onClick={() => setOpenSyllabusTestId(isSyllabusOpen ? null : test.id)}
               className={`px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1.5 border transition-colors ${
-                isSyllabusOpen ? 'bg-violet-500/20 text-violet-300 border-violet-500/40' : 'bg-[var(--bg-input)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text-main)]'
+                isSyllabusOpen ? 'bg-violet-500/20 text-violet-700 dark:text-violet-300 border-violet-500/40' : 'bg-[var(--bg-input)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text-main)]'
               }`}
             >
               <ListChecks size={12} />
@@ -747,7 +747,7 @@ const TestsProjects = () => {
             <button
               onClick={() => setOpenJournalTestId(isJournalOpen ? null : test.id)}
               className={`px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1.5 border transition-colors ${
-                isJournalOpen ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' : 'bg-[var(--bg-input)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text-main)]'
+                isJournalOpen ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-500/40' : 'bg-[var(--bg-input)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text-main)]'
               }`}
             >
               <NotebookPen size={12} />
@@ -781,7 +781,7 @@ const TestsProjects = () => {
                   type="button"
                   disabled={extractingSyllabusFor === test.id}
                   onClick={() => handleExtractSyllabusFromAI(test)}
-                  className="px-2 py-1 rounded-lg bg-violet-500/15 border border-violet-500/30 text-[10px] font-bold text-violet-300 flex items-center gap-1"
+                  className="px-2 py-1 rounded-lg bg-violet-500/15 border border-violet-500/30 text-[10px] font-bold text-violet-700 dark:text-violet-300 flex items-center gap-1"
                 >
                   <Sparkles size={11} /> AI
                 </button>
@@ -793,15 +793,20 @@ const TestsProjects = () => {
                 {syllabus.map(tp => {
                   const dotCls = tp.confidence === 'green' ? 'bg-emerald-500' : tp.confidence === 'amber' ? 'bg-amber-400' : 'bg-rose-500';
                   return (
-                    <div key={tp.id} className="flex items-center gap-2 px-2 py-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border)] text-xs">
+                    <div key={tp.id} className="flex items-start gap-2 px-2 py-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border)] text-xs">
                       <button
                         type="button"
                         onClick={() => cycleTopicConfidence(test, tp.id)}
-                        className={`w-3 h-3 rounded-full shrink-0 ${dotCls} hover:scale-125 transition-transform`}
+                        className={`w-3 h-3 mt-0.5 rounded-full shrink-0 ${dotCls} hover:scale-125 transition-transform`}
                         title={isIt ? 'Tocca per cambiare stato (Rosso → Giallo → Verde)' : 'Tap to cycle status (Red → Amber → Green)'}
                       />
-                      <span className={`flex-1 truncate ${tp.confidence === 'green' ? 'line-through text-[var(--text-muted)]' : 'text-[var(--text-main)]'}`}>{tp.title}</span>
-                      <button type="button" onClick={() => removeSyllabusTopic(test, tp.id)} className="text-[var(--text-muted)] hover:text-rose-400"><X size={12} /></button>
+                      <div className="flex-1 min-w-0">
+                        <div className={`truncate ${tp.confidence === 'green' ? 'line-through text-[var(--text-muted)]' : 'text-[var(--text-main)]'}`}>{tp.title}</div>
+                        {tp.notes && (
+                          <div className="text-[10px] text-[var(--text-muted)] leading-snug mt-0.5 line-clamp-2">{tp.notes}</div>
+                        )}
+                      </div>
+                      <button type="button" onClick={() => removeSyllabusTopic(test, tp.id)} className="text-[var(--text-muted)] hover:text-rose-400 shrink-0"><X size={12} /></button>
                     </div>
                   );
                 })}
@@ -1170,7 +1175,7 @@ const TestsProjects = () => {
                                       className={`appearance-none cursor-pointer text-[10px] pl-5 pr-4 py-0.5 rounded-md outline-none max-w-[175px] truncate transition-colors ${
                                         linkedExam
                                           ? 'font-medium bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/25 hover:bg-rose-500/20'
-                                          : 'border border-dashed border-[var(--border)] text-[var(--text-muted)] hover:text-rose-500 hover:border-rose-500/40 bg-transparent hover:bg-rose-500/5 opacity-70 md:opacity-50 md:group-hover:opacity-100'
+                                          : 'border border-dashed border-[var(--border)] text-[var(--text-muted)] hover:text-rose-500 hover:border-rose-500/40 bg-transparent hover:bg-rose-500/5 opacity-70 md:opacity-50 md:group-hover:opacity-100 md:group-focus-within:opacity-100'
                                       }`}
                                     >
                                       <option value="">
@@ -1227,7 +1232,7 @@ const TestsProjects = () => {
                                 <button
                                   type="button"
                                   onClick={() => navigate('/session', { state: { taskId: task.id, taskTitle: task.title, testId: task.testId } })}
-                                  className="p-1 text-violet-500 hover:bg-violet-500/10 rounded opacity-100 md:opacity-60 md:group-hover:opacity-100 transition-opacity"
+                                  className="p-1 text-violet-500 hover:bg-violet-500/10 rounded opacity-100 md:opacity-60 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity"
                                   title={isIt ? 'Avvia Focus' : 'Start Focus'}
                                 >
                                   <Play size={13} />
@@ -1241,7 +1246,7 @@ const TestsProjects = () => {
                             <button
                               type="button"
                               onClick={() => handleDeleteProjectTaskWithUndo(task)}
-                              className="p-1 text-rose-500 hover:bg-rose-500/10 rounded opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity"
+                              className="p-1 text-rose-500 hover:bg-rose-500/10 rounded opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity"
                               title={t('common.delete')}
                             >
                               <Trash2 size={14} />

@@ -80,6 +80,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             const loaded = recordToUser(userRecord);
             userRef.current = loaded;
             setUser(loaded);
+            // Quietly establish/refresh server HttpOnly session cookie for AI & Vault endpoints
+            const hash = dbService.getUserPasswordHash(userRecord);
+            if (hash) {
+              const lastTs = Number(localStorage.getItem(`mindflow_sync_ts_${userRecord.id}`) || '0');
+              syncService.remoteAuth(userRecord.email, hash, lastTs > 0 ? lastTs : undefined, { isHash: true }).catch(() => {});
+            }
           }
         }
       } catch (e) {
@@ -104,7 +110,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     if (isRegister) {
       if (existingLocal) {
-        if (existingLocal.password === password) {
+        if (dbService.verifyUserPassword(existingLocal, password)) {
+          const hash = dbService.getUserPasswordHash(existingLocal);
+          if (hash) syncService.remoteAuth(cleanEmail, hash, undefined, { isHash: true }).catch(() => {});
           const u = recordToUser(existingLocal);
           userRef.current = u;
           setUser(u);
@@ -118,6 +126,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (remoteCheck.found) {
         if (remoteCheck.authorized && remoteCheck.bundle) {
           const imported = dbService.importUserBundle(remoteCheck.bundle);
+          const ts = remoteCheck.bundle.updatedAt || Date.now();
+          localStorage.setItem(`mindflow_sync_ts_${imported.id}`, String(ts));
+          localStorage.setItem(`mindflow_local_edit_${imported.id}`, String(ts));
           const u = recordToUser(imported);
           userRef.current = u;
           setUser(u);
@@ -135,15 +146,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const bundle = dbService.exportUserBundle(newRecord.id);
       if (bundle) {
-        syncService.pushBundle(bundle).catch(() => {});
+        const pushRes = await syncService.pushBundle(bundle).catch(() => null);
+        if (pushRes?.ok && pushRes.updatedAt) {
+          localStorage.setItem(`mindflow_sync_ts_${newRecord.id}`, String(pushRes.updatedAt));
+          localStorage.setItem(`mindflow_local_edit_${newRecord.id}`, String(pushRes.updatedAt));
+        }
       }
       return null;
     } else {
       if (existingLocal) {
-        if (existingLocal.password !== password) {
+        if (!dbService.verifyUserPassword(existingLocal, password)) {
           const remoteCheck = await syncService.remoteAuth(cleanEmail, password);
           if (remoteCheck.found && remoteCheck.authorized && remoteCheck.bundle) {
-            const imported = dbService.importUserBundle(remoteCheck.bundle);
+            const localBundle = dbService.exportUserBundle(existingLocal.id);
+            const finalBundle =
+              localBundle && countBundleItems(localBundle) > 0
+                ? mergeUserBundles(localBundle, remoteCheck.bundle)
+                : remoteCheck.bundle;
+            const imported = dbService.importUserBundle(finalBundle);
+            const ts = finalBundle.updatedAt || Date.now();
+            localStorage.setItem(`mindflow_sync_ts_${imported.id}`, String(ts));
+            localStorage.setItem(`mindflow_local_edit_${imported.id}`, String(ts));
+            if (finalBundle !== remoteCheck.bundle) {
+              syncService.pushBundle(finalBundle, remoteCheck.bundle.updatedAt).catch(() => {});
+            }
             const u = recordToUser(imported);
             userRef.current = u;
             setUser(u);
@@ -220,6 +246,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     userRef.current = null;
     setUser(null);
     localStorage.removeItem(SESSION_KEY);
+    syncService.logoutServerSession().catch(() => {});
   };
 
   // Pure state updates + side-effects outside setUser updater (React StrictMode safe)

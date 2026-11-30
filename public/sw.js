@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mindflow-pwa-v5';
+const CACHE_NAME = 'mindflow-pwa-v6';
 const APP_SHELL = [
   '/',
   '/manifest.json',
@@ -43,18 +43,28 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first for HTML navigation — ONLY cache healthy 2xx responses (never Render 502/503 cold-start pages!)
+  // Network-first for HTML navigation — ONLY cache healthy 2xx responses, and fall back to cached shell on 502/503/504 cold-start!
   if (req.mode === 'navigate') {
     event.respondWith(
       fetch(req)
-        .then((res) => {
+        .then(async (res) => {
           if (res && res.ok) {
             const clone = res.clone();
             caches.open(CACHE_NAME).then((c) => c.put('/', clone)).catch(() => {});
+            return res;
+          }
+          if (res && (res.status === 502 || res.status === 503 || res.status === 504)) {
+            const cached = (await caches.match(req)) || (await caches.match('/'));
+            if (cached) return cached;
           }
           return res;
         })
-        .catch(() => caches.match(req).then((cached) => cached || caches.match('/')))
+        .catch(() =>
+          caches
+            .match(req)
+            .then((cached) => cached || caches.match('/'))
+            .then((fallback) => fallback || new Response('Offline — ricarica quando torni connesso.', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } }))
+        )
     );
     return;
   }
@@ -68,13 +78,15 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       caches.match(req).then((cached) => {
         if (cached) return cached;
-        return fetch(req).then((res) => {
-          if (res && res.ok) {
-            const clone = res.clone();
-            caches.open(CACHE_NAME).then((c) => c.put(req, clone)).catch(() => {});
-          }
-          return res;
-        });
+        return fetch(req)
+          .then((res) => {
+            if (res && res.ok) {
+              const clone = res.clone();
+              caches.open(CACHE_NAME).then((c) => c.put(req, clone)).catch(() => {});
+            }
+            return res;
+          })
+          .catch(() => new Response('', { status: 503 }));
       })
     );
   }

@@ -65,13 +65,20 @@ export function isCardLeech(card: Flashcard): boolean {
 
 /**
  * Predicts current Retrievability R(t, S) in [0..1] using FSRS-5 power-law forgetting curve.
+ * Uses real wall-clock `Date.now()` when `todayStr === getLocalToday()` so fractional elapsed days are exact!
  */
 export function getCardRetrievability(card: Flashcard, todayStr = getLocalToday()): number {
   const S = card.stability || Math.max(0.5, card.interval || 0);
   if (!S || S <= 0) return 0;
   if (!card.lastReviewedAt) return 0.9;
-  const elapsedDays = Math.max(0, (parseLocalDate(todayStr).getTime() - card.lastReviewedAt) / (1000 * 60 * 60 * 24));
+  const nowMs = todayStr === getLocalToday() ? Date.now() : parseLocalDate(todayStr).getTime();
+  const elapsedDays = Math.max(0, (nowMs - card.lastReviewedAt) / (1000 * 60 * 60 * 24));
   return Math.pow(1 + FACTOR * (elapsedDays / S), DECAY);
+}
+
+function stabilityShortTerm(s: number, g: 1 | 2 | 3 | 4): number {
+  // Official FSRS-5 same-day short-term stability update using W[17] and W[18]
+  return Math.max(0.1, Number((s * Math.exp(W[17] * (g - 3 + W[18]))).toFixed(3)));
 }
 
 function clampDifficulty(d: number): number {
@@ -133,6 +140,8 @@ function capIntervalForExam(interval: number, todayStr: string, examDate?: strin
   const todayMs = parseLocalDate(todayStr).getTime();
   const examMs = parseLocalDate(examDate).getTime();
   const daysLeft = Math.floor((examMs - todayMs) / (1000 * 60 * 60 * 24));
+  // Ignore past exam dates — never clamp intervals to 1 day after the exam is already over!
+  if (daysLeft < 0) return interval;
   if (daysLeft <= 1) return Math.min(interval, 1);
   // Guarantee at least one final review pass ~1-2 days before exam
   const maxAllowed = Math.max(1, Math.floor(daysLeft * 0.72));
@@ -188,26 +197,39 @@ export function calculateFSRS(
       fsrsState = 'review';
     }
   } else {
+    const nowMs = todayStr === getLocalToday() ? Date.now() : parseLocalDate(todayStr).getTime();
+    const elapsedDays = card.lastReviewedAt
+      ? Math.max(0, (nowMs - card.lastReviewedAt) / (1000 * 60 * 60 * 24))
+      : Math.max(1, card.interval || 1);
+    const isSameDay = elapsedDays < 1;
     const r = getCardRetrievability(card, todayStr);
     D = nextDifficulty(D, g);
 
     if (rating === 'again') {
-      S = stabilityAfterForget(D, S, r);
+      S = isSameDay ? stabilityShortTerm(S, 1) : stabilityAfterForget(D, S, r);
       lapses += 1;
       repetitions = 0;
       interval = 0;
       fsrsState = 'relearning';
     } else {
-      S = stabilityAfterRecall(D, S, r, g as 2 | 3 | 4);
+      S = isSameDay ? stabilityShortTerm(S, g) : stabilityAfterRecall(D, S, r, g as 2 | 3 | 4);
       repetitions += 1;
       let rawInterval = nextIntervalFromStability(S, targetRetention);
-      // Enforce clean ordering Hard < Good < Easy even for short intervals
-      if (rating === 'hard') {
-        rawInterval = Math.max(1, Math.min(rawInterval, Math.max(1, Math.round((card.interval || 1) * 1.25))));
-      } else if (rating === 'good') {
-        rawInterval = Math.max((card.interval || 1) + 1, rawInterval);
-      } else if (rating === 'easy') {
-        rawInterval = Math.max((card.interval || 1) + 2, rawInterval);
+      const prevInterval = card.interval || 0;
+      if (prevInterval === 0) {
+        // Relearning / same-day graduation: Good graduates to 1d (not jumping straight to 2d!), Easy to >=2d
+        if (rating === 'hard') rawInterval = 1;
+        else if (rating === 'good') rawInterval = Math.max(1, Math.min(rawInterval, 2));
+        else if (rating === 'easy') rawInterval = Math.max(2, rawInterval);
+      } else {
+        // Enforce clean ordering Hard < Good < Easy for multi-day review intervals
+        if (rating === 'hard') {
+          rawInterval = Math.max(1, Math.min(rawInterval, Math.max(1, Math.round(prevInterval * 1.25))));
+        } else if (rating === 'good') {
+          rawInterval = Math.max(prevInterval + 1, rawInterval);
+        } else if (rating === 'easy') {
+          rawInterval = Math.max(prevInterval + 2, rawInterval);
+        }
       }
       interval = rawInterval;
       fsrsState = 'review';
@@ -314,19 +336,106 @@ export function computeTrueRetention(cards: Flashcard[]): { pct: number; totalLo
   };
 }
 
-// --- Cloze Deletion Parser ({{c1::hidden answer}}) ---
+// --- Balanced-brace Cloze Deletion Parser ({{c1::hidden answer[::hint]}}) ---
+// Supports STEM syntax inside answers: C++ `std::vector<int>`, Python `x: int`, LaTeX `\frac{a}{b}`, `{ return 0; }`.
+interface ClozeMatch {
+  start: number;
+  end: number;
+  answer: string;
+  hint?: string;
+}
+
+function scanClozeTokens(text: string): ClozeMatch[] {
+  const input = text || '';
+  const matches: ClozeMatch[] = [];
+  const openerRe = /\{\{c\d+::/gi;
+  let m: RegExpExecArray | null;
+
+  while ((m = openerRe.exec(input)) !== null) {
+    const start = m.index;
+    const contentStart = start + m[0].length;
+    let depth = 0;
+    let closeIdx = -1;
+
+    for (let i = contentStart; i < input.length - 1; i++) {
+      if (input[i] === '{') {
+        depth++;
+      } else if (input[i] === '}') {
+        if (depth === 0 && input[i + 1] === '}') {
+          closeIdx = i;
+          break;
+        }
+        if (depth > 0) depth--;
+      }
+    }
+
+    if (closeIdx === -1) continue;
+    const inner = input.slice(contentStart, closeIdx);
+    // Split optional hint ONLY on top-level `::` (outside nested `{...}` and after C++ `std::` only if unambiguous — last top-level `::` when preceded by space or when answer has no C++ identifier after it)
+    let splitIdx = -1;
+    let innerDepth = 0;
+    for (let i = 0; i < inner.length - 1; i++) {
+      if (inner[i] === '{') innerDepth++;
+      else if (inner[i] === '}' && innerDepth > 0) innerDepth--;
+      else if (innerDepth === 0 && inner[i] === ':' && inner[i + 1] === ':') {
+        // Distinguish C++ scope resolution `std::vector` (word::word without spaces) from Anki `answer::hint`
+        const before = inner[i - 1] || '';
+        const after = inner[i + 2] || '';
+        const looksLikeScopeOp = /[A-Za-z0-9_>]/.test(before) && /[A-Za-z_~]/.test(after) && !/\s/.test(inner.slice(Math.max(0, i - 12), i));
+        if (!looksLikeScopeOp) {
+          splitIdx = i;
+          break;
+        }
+      }
+    }
+
+    const answer = (splitIdx >= 0 ? inner.slice(0, splitIdx) : inner).trim();
+    const hint = splitIdx >= 0 ? inner.slice(splitIdx + 2).trim() : undefined;
+    if (answer) {
+      matches.push({ start, end: closeIdx + 2, answer, hint: hint || undefined });
+    }
+    openerRe.lastIndex = closeIdx + 2;
+  }
+
+  return matches;
+}
+
 export function hasClozeSyntax(text: string): boolean {
-  return /\{\{c\d+::.+?\}\}/i.test(text || '');
+  return scanClozeTokens(text).length > 0;
+}
+
+export function extractClozeAnswers(text: string): string[] {
+  return scanClozeTokens(text).map((m) => m.answer);
 }
 
 export function renderClozeFront(text: string): string {
-  return (text || '').replace(/\{\{c\d+::([^:}]+)(?:::([^}]+))?\}\}/gi, (_m, _ans, hint) =>
-    hint ? `**[... ${hint.trim()} ...]**` : '**[ ______ ]**'
-  );
+  const input = text || '';
+  const tokens = scanClozeTokens(input);
+  if (tokens.length === 0) return input;
+  let out = '';
+  let cursor = 0;
+  for (const tok of tokens) {
+    out += input.slice(cursor, tok.start);
+    out += tok.hint ? `**[... ${tok.hint} ...]**` : '**[ ______ ]**';
+    cursor = tok.end;
+  }
+  out += input.slice(cursor);
+  return out;
 }
 
 export function renderClozeRevealed(text: string): string {
-  return (text || '').replace(/\{\{c\d+::([^:}]+)(?:::[^}]+)?\}\}/gi, (_m, ans) => `**${ans.trim()}**`);
+  const input = text || '';
+  const tokens = scanClozeTokens(input);
+  if (tokens.length === 0) return input;
+  let out = '';
+  let cursor = 0;
+  for (const tok of tokens) {
+    out += input.slice(cursor, tok.start);
+    out += `**${tok.answer}**`;
+    cursor = tok.end;
+  }
+  out += input.slice(cursor);
+  return out;
 }
 
 // --- RFC 4180 + Anki CSV Import / Export (with UTF-8 BOM & quote-aware delimiter detection) ---

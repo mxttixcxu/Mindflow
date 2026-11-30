@@ -447,7 +447,7 @@ const Tasks = () => {
                           className={`appearance-none cursor-pointer text-[10px] pl-5 pr-4 py-0.5 rounded-md outline-none max-w-[180px] truncate transition-colors ${
                             linkedExam
                               ? 'font-medium bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/25 hover:bg-rose-500/20'
-                              : 'border border-dashed border-[var(--border)] text-[var(--text-muted)] hover:text-rose-500 hover:border-rose-500/40 bg-transparent hover:bg-rose-500/5 opacity-75 md:opacity-55 md:group-hover:opacity-100'
+                              : 'border border-dashed border-[var(--border)] text-[var(--text-muted)] hover:text-rose-500 hover:border-rose-500/40 bg-transparent hover:bg-rose-500/5 opacity-75 md:opacity-55 md:group-hover:opacity-100 md:group-focus-within:opacity-100'
                           }`}
                         >
                           <option value="">
@@ -527,7 +527,7 @@ const Tasks = () => {
               </div>
             </div>
 
-            <div className="flex items-center gap-1 sm:gap-1.5 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity ml-2 shrink-0 self-start sm:self-center">
+            <div className="flex items-center gap-1 sm:gap-1.5 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity ml-2 shrink-0 self-start sm:self-center">
               {!isUpcoming && isDragEnabled && totalLen > 1 && (
                 <div className="flex sm:hidden items-center">
                   <button

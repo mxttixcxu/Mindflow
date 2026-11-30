@@ -55,13 +55,13 @@ const PageHeader: React.FC<PageHeaderProps> = ({ title, icon: Icon, subtitle, ex
           onClick={toggleFocusSession}
           className={`flex items-center justify-center gap-1.5 h-9 px-2.5 sm:px-3 rounded-full sm:rounded-xl text-xs font-semibold transition-all border shadow-sm active:scale-95 ${
             isFocusSessionActive
-              ? 'bg-violet-500/20 text-violet-300 border-violet-500/40'
+              ? 'bg-violet-500/20 text-violet-700 dark:text-violet-300 border-violet-500/40'
               : 'bg-[var(--bg-card)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text-main)] hover:border-[var(--text-muted)]'
           }`}
           title="Ctrl+Shift+F / Esc"
           aria-label={isFocusSessionActive ? t('focus.exit') : t('nav.focusSession')}
         >
-          <Focus size={15} className={isFocusSessionActive ? 'text-violet-400 animate-pulse' : ''} />
+          <Focus size={15} className={isFocusSessionActive ? 'text-violet-600 dark:text-violet-400 animate-pulse' : ''} />
           <span className="hidden sm:inline">{isFocusSessionActive ? t('focus.exit') : t('nav.focusSession')}</span>
         </button>
 

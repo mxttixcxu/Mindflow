@@ -28,13 +28,19 @@ const VoiceMicButton: React.FC<VoiceMicButtonProps> = ({
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const onTranscriptRef = useRef(onTranscript);
+  const isMountedRef = useRef(true);
 
   useEffect(() => { onTranscriptRef.current = onTranscript; }, [onTranscript]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       try { recognitionRef.current?.abort(); } catch {}
-      try { mediaRecorderRef.current?.stop(); } catch {}
+      if (mediaRecorderRef.current) {
+        mediaRecorderRef.current.onstop = null;
+        try { mediaRecorderRef.current.stop(); } catch {}
+      }
       mediaStreamRef.current?.getTracks().forEach(tr => tr.stop());
     };
   }, []);
@@ -67,7 +73,12 @@ const VoiceMicButton: React.FC<VoiceMicButtonProps> = ({
       recorder.onstop = async () => {
         stream.getTracks().forEach(tr => tr.stop());
         mediaStreamRef.current = null;
-        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        if (!isMountedRef.current) {
+          chunksRef.current = [];
+          return;
+        }
+        const rawMime = (recorder.mimeType || 'audio/webm').split(';')[0].trim();
+        const blob = new Blob(chunksRef.current, { type: rawMime || 'audio/webm' });
         chunksRef.current = [];
         if (blob.size < 400) return;
 
@@ -82,12 +93,13 @@ const VoiceMicButton: React.FC<VoiceMicButtonProps> = ({
             reader.onerror = reject;
             reader.readAsDataURL(blob);
           });
-          const result = await transcribeAudioGemini(base64, blob.type || 'audio/webm', settings.language);
-          if (result?.text?.trim()) onTranscriptRef.current(result.text.trim());
+          if (!isMountedRef.current) return;
+          const result = await transcribeAudioGemini(base64, rawMime || 'audio/webm', settings.language);
+          if (isMountedRef.current && result?.text?.trim()) onTranscriptRef.current(result.text.trim());
         } catch (err: any) {
-          showToast(err?.message || t('voice.error'), 'error');
+          if (isMountedRef.current) showToast(err?.message || t('voice.error'), 'error');
         } finally {
-          setIsTranscribing(false);
+          if (isMountedRef.current) setIsTranscribing(false);
         }
       };
 

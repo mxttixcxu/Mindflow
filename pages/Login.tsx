@@ -135,7 +135,8 @@ const Login = () => {
     window.location.reload();
   };
 
-  const isLight = settings.theme === 'light' || settings.theme === 'sepia';
+  const prefersDark = typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+  const isLight = settings.theme === 'light' || settings.theme === 'sepia' || (settings.theme === 'system' && !prefersDark);
 
   return (
     <div className="min-h-[100dvh] bg-[var(--bg-main)] flex items-center justify-center px-4 pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] transition-colors duration-300 animate-fade-in relative">

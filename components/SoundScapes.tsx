@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useLocation } from 'react-router-dom';
-import { useStudy } from '../context/StudyContext';
+import { useStudy, useTimer } from '../context/StudyContext';
 import { SoundType } from '../types';
 import { SOUND_FILES, SOUND_COLORS, SOUND_PRESETS, SYNTH_SOUNDS, isSynthSound } from '../utils/soundConfig';
 import {
@@ -50,10 +50,10 @@ export default function SoundScapes() {
     soundLoading,
     soundError,
     soundTimerDuration,
-    soundTimeLeft,
     setSoundTimerDuration,
     playSound,
     toggleSound,
+    keepOnlySound,
     setLayerVolume,
     applySoundPreset,
     saveCustomSoundMix,
@@ -64,6 +64,7 @@ export default function SoundScapes() {
     updateSettings,
     t
   } = useStudy();
+  const { soundTimeLeft } = useTimer();
 
   const [savingMix, setSavingMix] = useState(false);
   const [mixName, setMixName] = useState('');
@@ -85,13 +86,12 @@ export default function SoundScapes() {
 
   const handleToggleMixMode = () => {
     if (isMixMode) {
-      // Turning Mix Mode OFF while multiple layers are playing -> cleanly keep only currentSound
-      if (isSoundPlaying && activeSoundKeys.length > 1) {
-        activeSoundKeys.forEach(k => {
-          if (k !== currentSound) playSound(k);
-        });
+      // Atomically disable Mix Mode while cleanly keeping only currentSound playing
+      if (activeSoundKeys.length > 1) {
+        keepOnlySound(currentSound);
+      } else {
+        setIsMixMode(false);
       }
-      setIsMixMode(false);
     } else {
       setIsMixMode(true);
     }
@@ -204,7 +204,7 @@ export default function SoundScapes() {
               {customMixes.map(mix => (
                 <span
                   key={mix.id}
-                  className="inline-flex items-center gap-1 text-[10px] pl-2 pr-1 py-0.5 rounded-full bg-violet-500/10 border border-violet-500/30 text-violet-300 whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1 text-[10px] pl-2 pr-1 py-0.5 rounded-full bg-violet-500/10 border border-violet-500/30 text-violet-700 dark:text-violet-300 whitespace-nowrap shrink-0"
                 >
                   <button onClick={() => applySoundPreset(mix.sounds)} className="font-semibold hover:underline">
                     {mix.name}
@@ -444,7 +444,7 @@ export default function SoundScapes() {
               onClick={() => updateSettings({ autoPlaySoundInFocus: !settings.autoPlaySoundInFocus })}
               className={`w-full py-1.5 px-2.5 rounded-lg text-[10px] font-semibold border flex items-center justify-between transition-colors ${
                 settings.autoPlaySoundInFocus
-                  ? 'bg-violet-500/15 border-violet-500/35 text-violet-300'
+                  ? 'bg-violet-500/15 border-violet-500/35 text-violet-700 dark:text-violet-300'
                   : 'bg-[var(--bg-input)] border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text-main)]'
               }`}
             >

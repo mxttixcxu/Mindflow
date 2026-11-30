@@ -20,24 +20,35 @@ export interface NextGenRouteDeps {
   liteModel: string;
 }
 
+const YOUTUBE_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
+
 export function normalizeYouTubeUri(raw: string): string | null {
   try {
     const u = new URL(raw.trim());
     const host = u.hostname.replace(/^www\./i, '').toLowerCase();
     if (host === 'youtu.be') {
       const id = u.pathname.replace(/^\/+/, '').split('/')[0];
-      return id ? `https://www.youtube.com/watch?v=${id}` : null;
+      return id && YOUTUBE_ID_RE.test(id) ? `https://www.youtube.com/watch?v=${id}` : null;
     }
     if (host === 'youtube.com' || host === 'm.youtube.com') {
       const v = u.searchParams.get('v');
-      if (v) return `https://www.youtube.com/watch?v=${v}`;
+      if (v && YOUTUBE_ID_RE.test(v)) return `https://www.youtube.com/watch?v=${v}`;
       const match = u.pathname.match(/^\/(shorts|live|embed)\/([^/?#]+)/i);
-      if (match?.[2]) return `https://www.youtube.com/watch?v=${match[2]}`;
+      if (match?.[2] && YOUTUBE_ID_RE.test(match[2])) return `https://www.youtube.com/watch?v=${match[2]}`;
     }
   } catch {
     // not a valid URL
   }
   return null;
+}
+
+function isAllowedGeminiFileUri(raw: string): boolean {
+  try {
+    const u = new URL(raw.trim());
+    return u.protocol === 'https:' && u.hostname === 'generativelanguage.googleapis.com';
+  } catch {
+    return false;
+  }
 }
 
 const EXT_TO_MIME: Record<string, string> = {
@@ -206,7 +217,7 @@ export function buildMediaParts(
       const ytUrl = normalizeYouTubeUri(f.uri);
       if (ytUrl) {
         parts.push({ fileData: { fileUri: ytUrl } });
-      } else if (f.mimeType) {
+      } else if (f.mimeType && isAllowedGeminiFileUri(f.uri)) {
         parts.push({ fileData: { fileUri: f.uri, mimeType: normalizeMediaMimeType(f.mimeType) } });
       }
     }
@@ -217,7 +228,7 @@ export function buildMediaParts(
         const ytUrl = normalizeYouTubeUri(f.uri);
         if (ytUrl) {
           parts.push({ fileData: { fileUri: ytUrl } });
-        } else if (f.mimeType) {
+        } else if (f.mimeType && isAllowedGeminiFileUri(f.uri)) {
           parts.push({ fileData: { fileUri: f.uri, mimeType: normalizeMediaMimeType(f.mimeType) } });
         }
       } else if (f?.base64 && f?.mimeType) {
@@ -297,8 +308,10 @@ export function registerNextGenAIRoutes(app: Express, deps: NextGenRouteDeps) {
         expiresAt,
       });
     } catch (err: any) {
-      const mapped = mapApiError(err);
-      res.status(mapped.status).json({ error: mapped.message });
+      if (!res.headersSent) {
+        const mapped = mapApiError(err);
+        res.status(mapped.status).json({ error: mapped.message });
+      }
     } finally {
       if (tmpPath) {
         try { fs.unlinkSync(tmpPath); } catch {}
@@ -388,14 +401,31 @@ export function registerNextGenAIRoutes(app: Express, deps: NextGenRouteDeps) {
         expiresAt,
       });
     } catch (err: any) {
-      const mapped = mapApiError(err);
-      res.status(mapped.status).json({ error: mapped.message });
+      if (!res.headersSent) {
+        const mapped = mapApiError(err);
+        res.status(mapped.status).json({ error: mapped.message });
+      }
     } finally {
       if (tmpPath) {
         try { fs.unlinkSync(tmpPath); } catch {}
       }
     }
   });
+
+  const createAudioInteraction = async (betaAi: GoogleGenAI, payload: Record<string, any>) => {
+    // Prefer compressed MP3 (saves ~85% bandwidth & Render RAM vs raw WAV), falling back to default format if rejected
+    try {
+      return await (betaAi as any).interactions.create(
+        { ...payload, response_format: { type: 'audio', mime_type: 'audio/mp3' } },
+        { signal: AbortSignal.timeout(75_000) }
+      );
+    } catch {
+      return await (betaAi as any).interactions.create(
+        { ...payload, response_format: { type: 'audio' } },
+        { signal: AbortSignal.timeout(75_000) }
+      );
+    }
+  };
 
   // 2. Gemini 3.8 Neural Text-to-Speech (Single-speaker Flashcards/Oral + Multi-speaker Study Podcast)
   app.post('/api/gemini/tts', async (req: Request, res: Response) => {
@@ -428,10 +458,9 @@ export function registerNextGenAIRoutes(app: Express, deps: NextGenRouteDeps) {
           return res.status(400).json({ error: 'Dialogue content is empty.' });
         }
 
-        const interaction: any = await (betaAi as any).interactions.create({
+        const interaction: any = await createAudioInteraction(betaAi, {
           model: 'gemini-3.8-flash-tts',
           input: [{ type: 'user_input', content: contentItems }],
-          response_format: { type: 'audio' },
           generation_config: {
             speech_config: {
               speakers: [
@@ -459,7 +488,7 @@ export function registerNextGenAIRoutes(app: Express, deps: NextGenRouteDeps) {
           ? 'clear, natural Italian academic tutor voice, calm and articulate'
           : 'clear, natural academic tutor voice, calm and articulate';
 
-      const interaction: any = await (betaAi as any).interactions.create({
+      const interaction: any = await createAudioInteraction(betaAi, {
         model: 'gemini-3.8-flash-lite-tts',
         input: [
           {
@@ -473,7 +502,6 @@ export function registerNextGenAIRoutes(app: Express, deps: NextGenRouteDeps) {
             ],
           },
         ],
-        response_format: { type: 'audio' },
         generation_config: {
           speech_config: [{ voice: String(voice || 'Kore') }],
         },
@@ -551,10 +579,9 @@ Rules:
           ],
         }));
 
-        const audioRes: any = await (betaAi as any).interactions.create({
+        const audioRes: any = await createAudioInteraction(betaAi, {
           model: 'gemini-3.8-flash-tts',
           input: [{ type: 'user_input', content: contentItems }],
-          response_format: { type: 'audio' },
           generation_config: {
             speech_config: {
               speakers: [
@@ -583,24 +610,32 @@ Rules:
   // 4. Gemini 3.5 Transcribe (Smart Academic Voice Dictation)
   app.post('/api/gemini/transcribe', async (req: Request, res: Response) => {
     let tmpPath: string | null = null;
+    let uploadedFileName: string | null = null;
+    let betaClient: GoogleGenAI | null = null;
     try {
       const { audioBase64, mimeType = 'audio/webm', language = 'it' } = req.body || {};
       if (!audioBase64 || typeof audioBase64 !== 'string') {
         return res.status(400).json({ error: 'audioBase64 is required.' });
       }
+      const cleanMime = normalizeMediaMimeType(mimeType);
 
       // Try native gemini-3.5-transcribe first
       try {
-        const betaAi = getClient('v1beta');
-        tmpPath = writeTempFileFromBase64(audioBase64, mimeType, 'dictation');
-        const uploaded = await betaAi.files.upload({
+        betaClient = getClient('v1beta');
+        tmpPath = writeTempFileFromBase64(audioBase64, cleanMime, 'dictation');
+        const uploaded = await betaClient.files.upload({
           file: tmpPath,
-          config: { mimeType },
+          config: { mimeType: cleanMime },
         });
-        const result: any = await (betaAi as any).interactions.create({
-          model: 'gemini-3.5-transcribe',
-          input: [{ type: 'audio', uri: uploaded.uri, mime_type: uploaded.mimeType || mimeType }],
-        });
+        uploadedFileName = uploaded?.name || null;
+        const ready = await waitForGeminiFileActive(betaClient, uploaded, 45_000);
+        const result: any = await (betaClient as any).interactions.create(
+          {
+            model: 'gemini-3.5-transcribe',
+            input: [{ type: 'audio', uri: ready.uri, mime_type: ready.mimeType || cleanMime }],
+          },
+          { signal: AbortSignal.timeout(45_000) }
+        );
         const text = String(result?.output_text || '').trim();
         if (text) {
           return res.json({ text, model: 'gemini-3.5-transcribe' });
@@ -617,18 +652,23 @@ Rules:
         contents: [
           {
             role: 'user',
-            parts: [{ inlineData: { mimeType, data: audioBase64 } }, { text: prompt }],
+            parts: [{ inlineData: { mimeType: cleanMime, data: audioBase64 } }, { text: prompt }],
           },
         ],
         preferHighReasoning: true,
       });
       res.json({ text: String(fallback?.text || '').trim(), model: primaryModel });
     } catch (err: any) {
-      const mapped = mapApiError(err);
-      res.status(mapped.status).json({ error: mapped.message });
+      if (!res.headersSent) {
+        const mapped = mapApiError(err);
+        res.status(mapped.status).json({ error: mapped.message });
+      }
     } finally {
       if (tmpPath) {
         try { fs.unlinkSync(tmpPath); } catch {}
+      }
+      if (betaClient && uploadedFileName) {
+        void betaClient.files.delete({ name: uploadedFileName }).catch(() => {});
       }
     }
   });
@@ -688,7 +728,7 @@ ORAL EXAM TRANSCRIPT:
 ${historyText || '(No answers given)'}`;
 
         const response = await generateFastContent({
-          contents: [{ role: 'user', parts: [...mediaParts, { text: evalPrompt }] }],
+          contents: [{ role: 'user', parts: [...mediaParts, ...turnMediaParts, { text: evalPrompt }] }],
           preferHighReasoning: true,
           config: {
             maxOutputTokens: 16384,
@@ -741,9 +781,21 @@ ${historyText || '(No answers given)'}`;
         });
       }
 
-      // 'start' or 'turn'
-      const turnCount = Array.isArray(transcript)
-        ? transcript.filter((m: any) => m.role === 'student').length + (studentAnswer || hasTurnMedia ? 1 : 0)
+      // 'start' or 'turn' — avoid double-counting if caller already appended studentAnswer to transcript
+      const lastTranscriptMsg = Array.isArray(transcript) && transcript.length > 0 ? transcript[transcript.length - 1] : null;
+      const alreadyIncluded = Boolean(
+        studentAnswer &&
+        lastTranscriptMsg?.role === 'student' &&
+        String(lastTranscriptMsg.text || '').trim() === String(studentAnswer).trim()
+      );
+      const effectiveHistory = alreadyIncluded ? transcript.slice(0, -1) : transcript;
+      const effectiveHistoryText = Array.isArray(effectiveHistory) && effectiveHistory.length > 0
+        ? effectiveHistory
+            .map((m: any) => `${m.role === 'professor' ? 'PROFESSOR' : 'STUDENT'}: ${m.text}`)
+            .join('\n')
+        : '';
+      const turnCount = Array.isArray(effectiveHistory)
+        ? effectiveHistory.filter((m: any) => m.role === 'student').length + (studentAnswer || hasTurnMedia ? 1 : 0)
         : 0;
 
       const mediaGuidance = hasStudyMedia
@@ -759,7 +811,7 @@ Language: ${lang}.
 Topic: ${topic || 'Attached study material'}
 Current student responses so far: ${turnCount}.${mediaGuidance}${turnAttachmentNote}
 
-${historyText ? `CONVERSATION SO FAR:\n${historyText}\n` : ''}
+${effectiveHistoryText ? `CONVERSATION SO FAR:\n${effectiveHistoryText}\n` : ''}
 ${studentAnswer ? `LATEST STUDENT ANSWER:\n${studentAnswer}\n` : hasTurnMedia ? 'LATEST STUDENT ANSWER: [Student submitted attached image/file/media without extra text]\n' : ''}
 
 INSTRUCTIONS:
@@ -1020,6 +1072,9 @@ Return 6 to 20 clear, actionable study topic titles covering the full program fr
       }
 
       // action === 'schedule': backward-plan spaced revision tasks & sessions from examDate
+      if (!examDate || typeof examDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(examDate)) {
+        return res.status(400).json({ error: 'A valid examDate (YYYY-MM-DD) is required to build a backward study plan.' });
+      }
       const calendarRef = buildUpcomingCalendarReference(todayStr);
       const syllabusText = Array.isArray(syllabus)
         ? syllabus.map((t: any, i: number) => `${i + 1}. [${t.confidence || 'red'}] ${t.title}`).join('\n')
@@ -1094,13 +1149,16 @@ RULES:
     }
   });
 
-  // 9. Deep Research Study Brief (deep-research-preview-04-2026 with synchronous fallback)
+  // 9. Deep Research Study Brief (deep-research-preview-04-2026 with per-user ownership isolation & sync fallback)
+  const researchOwners = new Map<string, { email: string; createdAt: number }>();
+
   app.post('/api/gemini/deep-research/start', async (req: Request, res: Response) => {
     try {
       const { topic = '', language = 'it' } = req.body || {};
       if (!String(topic).trim()) {
         return res.status(400).json({ error: 'Topic is required for Deep Research.' });
       }
+      const ownerEmail = String((req as any).mindflowUserEmail || '').toLowerCase();
       const lang = language === 'it' ? 'Italian' : 'English';
       const prompt = `Conduct an authoritative, university-level Deep Research Study Brief in ${lang} on: "${topic.trim()}".
 Include:
@@ -1112,12 +1170,21 @@ Include:
 
       try {
         const betaAi = getClient('v1beta');
-        const init: any = await (betaAi as any).interactions.create({
-          agent: 'deep-research-preview-04-2026',
-          input: prompt,
-          background: true,
-        });
+        const init: any = await (betaAi as any).interactions.create(
+          {
+            agent: 'deep-research-preview-04-2026',
+            input: prompt,
+            background: true,
+          },
+          { signal: AbortSignal.timeout(45_000) }
+        );
         if (init?.id) {
+          // Prune entries > 2h old and record owner for access control
+          const cutoff = Date.now() - 2 * 60 * 60 * 1000;
+          for (const [k, v] of researchOwners.entries()) {
+            if (v.createdAt < cutoff) researchOwners.delete(k);
+          }
+          if (ownerEmail) researchOwners.set(String(init.id), { email: ownerEmail, createdAt: Date.now() });
           return res.json({ mode: 'agent', interactionId: init.id, status: init.status || 'in_progress' });
         }
       } catch (agentErr) {
@@ -1144,6 +1211,11 @@ Include:
     try {
       const id = String(req.params.id || '').trim();
       if (!id) return res.status(400).json({ error: 'Interaction ID required.' });
+      const requesterEmail = String((req as any).mindflowUserEmail || '').toLowerCase();
+      const owner = researchOwners.get(id);
+      if (owner && requesterEmail && owner.email !== requesterEmail) {
+        return res.status(403).json({ error: 'Forbidden: research job belongs to another account.' });
+      }
       const betaAi = getClient('v1beta');
       const interaction: any = await (betaAi as any).interactions.get(id);
       res.json({

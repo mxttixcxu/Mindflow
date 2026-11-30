@@ -1,14 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useStudy } from '../context/StudyContext';
+import { useStudy, useTimer, generateId, getLocalDate } from '../context/StudyContext';
+import { useUI } from '../context/UIContext';
 import { isCardDue } from '../utils/sm2';
+import { openShortcutsModal } from './ShortcutsModal';
+import { AppTheme } from '../types';
 import {
   Search, X, Home, Sparkles, CheckSquare, BookOpen, Calendar, MessageSquare,
-  Layers, BarChart3, FolderArchive, Play, Settings, Volume2, ArrowRight, FileText
+  Layers, BarChart3, FolderArchive, Play, Settings, Volume2, ArrowRight, FileText,
+  Plus, RefreshCw, Keyboard, Palette, Timer
 } from 'lucide-react';
 
-export function openCommandPalette() {
-  window.dispatchEvent(new CustomEvent('mindflow-open-palette'));
+export function openCommandPalette(initialQuery?: string) {
+  window.dispatchEvent(new CustomEvent('mindflow-open-palette', { detail: { query: initialQuery ?? '' } }));
 }
 
 interface PaletteItem {
@@ -18,6 +22,7 @@ interface PaletteItem {
   subtitle?: string;
   icon: React.ReactNode;
   keywords?: string;
+  keepOpen?: boolean;
   run: () => void;
 }
 
@@ -25,49 +30,114 @@ const CommandPalette: React.FC = () => {
   const navigate = useNavigate();
   const {
     tasks, tests, projects, decks, vaultDocuments, chatSessions,
+    addTask, deleteTask,
     selectChatSession, setIsSettingsOpen, setIsSoundMenuOpen, toggleFocusSession,
-    settings, t
+    settings, updateSettings, syncNow, t
   } = useStudy();
+  const { timer, toggleTimer } = useTimer();
+  const { showToast } = useUI();
 
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setOpen(prev => !prev);
+        setOpen(prev => {
+          const next = !prev;
+          if (next) setQuery('');
+          return next;
+        });
       } else if (e.key === 'Escape' && open) {
         e.preventDefault();
+        e.stopImmediatePropagation();
         setOpen(false);
       }
     };
-    const onOpenEvt = () => setOpen(true);
+    const onOpenEvt = (e: Event) => {
+      const detail = (e as CustomEvent<{ query?: string }>).detail;
+      setQuery(typeof detail?.query === 'string' ? detail.query : '');
+      setOpen(true);
+    };
+    const onQuickTaskEvt = () => {
+      setQuery('> ');
+      setOpen(true);
+    };
 
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('mindflow-open-palette', onOpenEvt);
+    window.addEventListener('mindflow-open-quick-task', onQuickTaskEvt);
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('mindflow-open-palette', onOpenEvt);
+      window.removeEventListener('mindflow-open-quick-task', onQuickTaskEvt);
     };
   }, [open]);
 
   useEffect(() => {
     if (open) {
-      setQuery('');
       setActiveIdx(0);
-      setTimeout(() => inputRef.current?.focus(), 30);
+      setTimeout(() => {
+        const el = inputRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(el.value.length, el.value.length);
+        }
+      }, 25);
     }
   }, [open]);
 
   const isIt = settings.language === 'it';
 
-  const items = useMemo<PaletteItem[]>(() => {
+  const createQuickTask = (rawTitle: string) => {
+    const title = rawTitle.trim();
+    if (!title) return;
+    const newTask = {
+      id: generateId(),
+      title,
+      completed: false,
+      date: getLocalDate(),
+      priority: 'medium' as const,
+    };
+    addTask(newTask);
+    showToast(
+      isIt ? `Attività creata per oggi: "${title}"` : `Task created for today: "${title}"`,
+      'success',
+      undefined,
+      5000,
+      { label: isIt ? 'Annulla' : 'Undo', onClick: () => deleteTask(newTask.id) }
+    );
+  };
+
+  const baseItems = useMemo<PaletteItem[]>(() => {
     const dueTotal = decks.reduce((acc, d) => acc + d.cards.filter(c => isCardDue(c)).length, 0);
+    const themeOptions: { id: AppTheme; label: string }[] = [
+      { id: 'dark', label: 'Dark' },
+      { id: 'light', label: 'Light' },
+      { id: 'sepia', label: isIt ? 'Seppia' : 'Sepia' },
+      { id: 'oled', label: 'OLED' },
+      { id: 'system', label: isIt ? 'Sistema (Auto)' : 'System (Auto)' },
+    ];
+
     const list: PaletteItem[] = [
       // Quick Actions
+      {
+        id: 'act-quick-task',
+        group: isIt ? 'Azioni Rapide' : 'Quick Actions',
+        label: isIt ? 'Crea nuova attività per oggi...' : 'Create new task for today...',
+        subtitle: isIt ? 'Digita "> titolo attività" oppure ⌘⇧N' : 'Type "> task title" or press ⌘⇧N',
+        icon: <Plus size={15} className="text-emerald-500" />,
+        keywords: 'new task crea attività aggiungi todo >',
+        keepOpen: true,
+        run: () => {
+          setQuery('> ');
+          setTimeout(() => inputRef.current?.focus(), 20);
+        },
+      },
       {
         id: 'act-session',
         group: isIt ? 'Azioni Rapide' : 'Quick Actions',
@@ -87,6 +157,17 @@ const CommandPalette: React.FC = () => {
         run: () => navigate('/cards', { state: { startInterleaved: true } }),
       },
       {
+        id: 'act-timer-toggle',
+        group: isIt ? 'Azioni Rapide' : 'Quick Actions',
+        label: timer.isActive
+          ? (isIt ? 'Metti in pausa Timer Globale' : 'Pause Global Timer')
+          : (isIt ? 'Avvia Timer Globale' : 'Start Global Timer'),
+        subtitle: '⌘⇧T',
+        icon: <Timer size={15} className="text-violet-400" />,
+        keywords: 'timer pomodoro play pause start',
+        run: () => toggleTimer(),
+      },
+      {
         id: 'act-focus-mode',
         group: isIt ? 'Azioni Rapide' : 'Quick Actions',
         label: isIt ? 'Attiva/Disattiva Focus Mode' : 'Toggle Focus Mode',
@@ -99,9 +180,37 @@ const CommandPalette: React.FC = () => {
         id: 'act-sounds',
         group: isIt ? 'Azioni Rapide' : 'Quick Actions',
         label: isIt ? 'Apri SoundScapes & Rumore Binaurale' : 'Open SoundScapes & Binaural Audio',
+        subtitle: '⌘⇧S',
         icon: <Volume2 size={15} className="text-cyan-400" />,
         keywords: 'audio rain white noise binaural suoni',
         run: () => setIsSoundMenuOpen(true),
+      },
+      {
+        id: 'act-sync-now',
+        group: isIt ? 'Azioni Rapide' : 'Quick Actions',
+        label: isIt ? 'Sincronizza ora con Cloud / Server' : 'Sync now with Cloud / Server',
+        subtitle: isIt ? 'Sync incrementale delta' : 'Incremental delta sync',
+        icon: <RefreshCw size={15} className="text-blue-400" />,
+        keywords: 'sync cloud backup supabase aggiorna',
+        run: () => {
+          syncNow().then((ok) => {
+            showToast(
+              ok
+                ? (isIt ? 'Sincronizzazione completata!' : 'Sync completed!')
+                : (isIt ? 'Sincronizzazione non riuscita.' : 'Sync failed.'),
+              ok ? 'success' : 'error'
+            );
+          });
+        },
+      },
+      {
+        id: 'act-shortcuts',
+        group: isIt ? 'Azioni Rapide' : 'Quick Actions',
+        label: isIt ? 'Scorciatoie da tastiera' : 'Keyboard Shortcuts',
+        subtitle: '?',
+        icon: <Keyboard size={15} className="text-violet-400" />,
+        keywords: 'shortcuts hotkeys cheatsheet tastiera guida help ?',
+        run: () => openShortcutsModal(),
       },
       {
         id: 'act-settings',
@@ -115,7 +224,7 @@ const CommandPalette: React.FC = () => {
       {
         id: 'nav-home',
         group: isIt ? 'Navigazione' : 'Navigation',
-        label: isIt ? 'Home · Command Center' : 'Home · Command Center',
+        label: 'Home · Command Center',
         icon: <Home size={15} />,
         run: () => navigate('/'),
       },
@@ -178,10 +287,23 @@ const CommandPalette: React.FC = () => {
         icon: <BarChart3 size={15} />,
         run: () => navigate('/stats'),
       },
+      // Theme Quick Switchers
+      ...themeOptions.map((th) => ({
+        id: `theme-${th.id}`,
+        group: isIt ? 'Tema' : 'Theme',
+        label: `${isIt ? 'Tema' : 'Theme'}: ${th.label}`,
+        subtitle: settings.theme === th.id ? (isIt ? 'Attivo' : 'Active') : undefined,
+        icon: <Palette size={15} className="text-amber-500" />,
+        keywords: `theme tema appearance aspetto dark light sepia oled system ${th.id}`,
+        run: () => {
+          updateSettings({ theme: th.id });
+          showToast(isIt ? `Tema impostato su ${th.label}` : `Theme switched to ${th.label}`, 'info');
+        },
+      })),
     ];
 
-    // Exams
-    tests.filter(ex => ex.type !== 'simulation').slice(0, 12).forEach(ex => {
+    // Index ALL items (no pre-filter slicing!) so every exam/project/deck/doc/task/chat is searchable
+    tests.filter(ex => ex.type !== 'simulation').forEach(ex => {
       list.push({
         id: `exam-${ex.id}`,
         group: isIt ? 'Esami' : 'Exams',
@@ -193,8 +315,7 @@ const CommandPalette: React.FC = () => {
       });
     });
 
-    // Projects
-    projects.filter(p => !p.completed).slice(0, 10).forEach(p => {
+    projects.filter(p => !p.completed).forEach(p => {
       list.push({
         id: `proj-${p.id}`,
         group: isIt ? 'Progetti' : 'Projects',
@@ -205,8 +326,7 @@ const CommandPalette: React.FC = () => {
       });
     });
 
-    // Flashcard Decks
-    decks.slice(0, 15).forEach(d => {
+    decks.forEach(d => {
       const due = d.cards.filter(c => isCardDue(c)).length;
       list.push({
         id: `deck-${d.id}`,
@@ -219,8 +339,7 @@ const CommandPalette: React.FC = () => {
       });
     });
 
-    // Vault Documents
-    vaultDocuments.slice(0, 15).forEach(doc => {
+    vaultDocuments.forEach(doc => {
       list.push({
         id: `vault-${doc.id}`,
         group: 'Knowledge Vault',
@@ -232,8 +351,7 @@ const CommandPalette: React.FC = () => {
       });
     });
 
-    // Active Tasks
-    tasks.filter(tk => !tk.completed).slice(0, 15).forEach(tk => {
+    tasks.filter(tk => !tk.completed).forEach(tk => {
       list.push({
         id: `task-${tk.id}`,
         group: isIt ? 'Attività' : 'Tasks',
@@ -244,8 +362,7 @@ const CommandPalette: React.FC = () => {
       });
     });
 
-    // Chat Sessions
-    chatSessions.slice(0, 8).forEach(cs => {
+    chatSessions.forEach(cs => {
       list.push({
         id: `chat-${cs.id}`,
         group: 'AI Coach',
@@ -261,31 +378,95 @@ const CommandPalette: React.FC = () => {
     return list;
   }, [
     decks, tests, projects, vaultDocuments, tasks, chatSessions,
-    isIt, t, navigate, toggleFocusSession, setIsSoundMenuOpen, setIsSettingsOpen, selectChatSession
+    isIt, t, navigate, toggleFocusSession, setIsSoundMenuOpen, setIsSettingsOpen,
+    selectChatSession, timer.isActive, toggleTimer, syncNow, showToast, settings.theme, updateSettings
   ]);
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return items.slice(0, 14);
-    return items
-      .filter(it =>
+    const raw = query.trim();
+
+    // Quick-create mode: "> Task title"
+    if (raw.startsWith('>')) {
+      const taskTitle = raw.slice(1).trim();
+      if (!taskTitle) {
+        return [
+          {
+            id: 'quick-create-hint',
+            group: isIt ? 'Creazione Rapida' : 'Quick Create',
+            label: isIt ? 'Scrivi il titolo dell’attività dopo ">" e premi Invio' : 'Type a task title after ">" and press Enter',
+            subtitle: isIt ? 'Verrà aggiunta alla giornata di oggi' : 'Will be added to today',
+            icon: <Plus size={15} className="text-emerald-500" />,
+            keepOpen: true,
+            run: () => { inputRef.current?.focus(); },
+          },
+        ];
+      }
+      return [
+        {
+          id: 'quick-create-exec',
+          group: isIt ? 'Creazione Rapida' : 'Quick Create',
+          label: `${isIt ? 'Crea attività oggi' : 'Create task for today'}: "${taskTitle}"`,
+          subtitle: isIt ? 'Premi Invio per salvare subito (priorità Media)' : 'Press Enter to save immediately (Medium priority)',
+          icon: <Plus size={15} className="text-emerald-500" />,
+          run: () => createQuickTask(taskTitle),
+        },
+      ];
+    }
+
+    const q = raw.toLowerCase();
+    if (!q) {
+      return baseItems.slice(0, 16);
+    }
+
+    // Filter across ALL items first, then cap per-group to max 6 (and max 24 total)
+    const perGroupCount = new Map<string, number>();
+    const matches: PaletteItem[] = [];
+    for (const it of baseItems) {
+      if (
         it.label.toLowerCase().includes(q) ||
         (it.subtitle || '').toLowerCase().includes(q) ||
         (it.keywords || '').toLowerCase().includes(q) ||
         it.group.toLowerCase().includes(q)
-      )
-      .slice(0, 20);
-  }, [items, query]);
+      ) {
+        const count = perGroupCount.get(it.group) || 0;
+        if (count >= 6) continue;
+        perGroupCount.set(it.group, count + 1);
+        matches.push(it);
+        if (matches.length >= 24) break;
+      }
+    }
+
+    // Always allow instant task creation from any non-empty search query
+    if (raw.length >= 2) {
+      matches.push({
+        id: 'quick-create-fallback',
+        group: isIt ? 'Creazione Rapida' : 'Quick Create',
+        label: `${isIt ? 'Crea attività oggi' : 'Create task for today'}: "${raw}"`,
+        subtitle: isIt ? 'Aggiungi subito alle attività di oggi' : 'Add immediately to today’s tasks',
+        icon: <Plus size={15} className="text-emerald-500" />,
+        run: () => createQuickTask(raw),
+      });
+    }
+
+    return matches;
+  }, [baseItems, query, isIt]);
 
   useEffect(() => {
     setActiveIdx(0);
   }, [query]);
 
+  // Keep active keyboard-selected item scrolled into view
+  useEffect(() => {
+    if (!open) return;
+    const el = itemRefs.current[activeIdx];
+    el?.scrollIntoView({ block: 'nearest' });
+  }, [activeIdx, open, filtered.length]);
+
   if (!open) return null;
 
   const execute = (item?: PaletteItem) => {
     if (!item) return;
-    setOpen(false);
+    if (!item.keepOpen) setOpen(false);
     item.run();
   };
 
@@ -322,7 +503,11 @@ const CommandPalette: React.FC = () => {
             value={query}
             onChange={e => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder={isIt ? 'Cerca pagine, esami, mazzi, documenti, attività...' : 'Search pages, exams, decks, documents, tasks...'}
+            placeholder={
+              isIt
+                ? 'Cerca pagine, esami, mazzi, file... oppure "> nuova attività"'
+                : 'Search pages, exams, decks, files... or type "> new task"'
+            }
             className="flex-1 bg-transparent text-sm text-[var(--text-main)] placeholder-[var(--text-muted)] outline-none"
           />
           <kbd className="hidden sm:inline-flex px-1.5 py-0.5 text-[10px] font-mono rounded bg-[var(--bg-input)] border border-[var(--border)] text-[var(--text-muted)]">
@@ -337,7 +522,7 @@ const CommandPalette: React.FC = () => {
           </button>
         </div>
 
-        <div className="max-h-[55vh] overflow-y-auto p-2 space-y-1">
+        <div className="max-h-[55vh] overflow-y-auto custom-scrollbar p-2 space-y-1">
           {filtered.length === 0 ? (
             <div className="py-10 text-center text-xs text-[var(--text-muted)] font-mono">
               {isIt ? 'Nessun risultato trovato.' : 'No matching items found.'}
@@ -354,6 +539,7 @@ const CommandPalette: React.FC = () => {
                     </div>
                   )}
                   <button
+                    ref={(el) => { itemRefs.current[idx] = el; }}
                     onMouseEnter={() => setActiveIdx(idx)}
                     onClick={() => execute(item)}
                     className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-colors ${
@@ -378,8 +564,8 @@ const CommandPalette: React.FC = () => {
         </div>
 
         <div className="px-4 py-2 border-t border-[var(--border)] bg-[var(--bg-input)]/40 flex items-center justify-between text-[10px] font-mono text-[var(--text-muted)]">
-          <span>↑↓ {isIt ? 'naviga' : 'navigate'} · ↵ {isIt ? 'apri' : 'open'}</span>
-          <span>⌘K / Ctrl+K</span>
+          <span>↑↓ {isIt ? 'naviga' : 'navigate'} · ↵ {isIt ? 'esegui' : 'run'} · &gt; {isIt ? 'nuova attività' : 'quick task'}</span>
+          <span>⌘K · ?</span>
         </div>
       </div>
     </div>

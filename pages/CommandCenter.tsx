@@ -154,17 +154,19 @@ const CommandCenter: React.FC = () => {
     <div className="w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-4 sm:pt-8 pb-12 space-y-6 animate-fade-in">
       {/* Header + ⌘K Search Pill */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <PageHeader
-          title={`${greeting}, ${user?.name || 'Student'}`}
-          subtitle={
-            isIt
-              ? `Cronotipo: ${stats.dna.chronotype} · Stile: ${stats.dna.learningStyle}`
-              : `Chronotype: ${stats.dna.chronotype} · Style: ${stats.dna.learningStyle}`
-          }
-        />
+        <div className="flex-1 min-w-0">
+          <PageHeader
+            title={`${greeting}, ${user?.name || 'Student'}`}
+            subtitle={
+              isIt
+                ? `Cronotipo: ${stats.dna.chronotype} · Stile: ${stats.dna.learningStyle}`
+                : `Chronotype: ${stats.dna.chronotype} · Style: ${stats.dna.learningStyle}`
+            }
+          />
+        </div>
         <div className="flex items-center gap-2 shrink-0">
           <button
-            onClick={openCommandPalette}
+            onClick={() => openCommandPalette()}
             className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border)] hover:border-violet-500/40 text-xs text-[var(--text-muted)] hover:text-[var(--text-main)] transition-colors"
           >
             <Search size={14} />
@@ -441,7 +443,7 @@ const CommandCenter: React.FC = () => {
               <div className="space-y-2">
                 {pendingSessions.slice(0, 4).map(s => (
                   <div key={s.id} className="p-3 rounded-xl bg-[var(--bg-input)]/70 border border-[var(--border)] flex items-center justify-between gap-2">
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <div className="text-xs font-bold text-[var(--text-main)] truncate">{s.title}</div>
                       <div className="text-[10px] font-mono text-[var(--text-muted)] mt-0.5">
                         {s.date} · {s.durationMinutes}m

@@ -1,3 +1,5 @@
+import { fetchWithWakeTracking } from './geminiService';
+
 export const extractVideoId = (url: string): string | null => {
   if (!url || typeof url !== 'string') return null;
   const trimmed = url.trim();
@@ -31,11 +33,11 @@ export const analyzeYoutubeVideo = async (
   language: string = 'it'
 ): Promise<YoutubeAnalysisResult> => {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 50000);
+  const timeoutId = setTimeout(() => controller.abort(), 65000);
 
   let res: Response;
   try {
-    res = await fetch('/api/gemini/youtube', {
+    res = await fetchWithWakeTracking('/api/gemini/youtube', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url, language }),
@@ -45,8 +47,8 @@ export const analyzeYoutubeVideo = async (
     if (err?.name === 'AbortError') {
       throw new Error(
         language === 'it'
-          ? 'Tempo scaduto (50s). Verifica di aver riavviato il server (npm run dev) o riprova con un video più breve.'
-          : 'Request timed out (50s). Make sure you restarted the server (npm run dev) or try a shorter video.'
+          ? 'Tempo scaduto (65s). Verifica di aver riavviato il server o riprova con un video più breve.'
+          : 'Request timed out (65s). Make sure the server is running or try a shorter video.'
       );
     }
     throw err;

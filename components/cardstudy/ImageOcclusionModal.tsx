@@ -49,8 +49,11 @@ const ImageOcclusionModal: React.FC<ImageOcclusionModalProps> = ({ open, onClose
         canvas.height = Math.round(img.height * scale);
         const ctx = canvas.getContext('2d');
         if (ctx) {
+          // Fill white background before JPEG export so transparent PNG diagrams never turn pitch-black
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
           setImageData(dataUrl);
           setImageMime('image/jpeg');
           setMasks([]);
@@ -90,19 +93,27 @@ const ImageOcclusionModal: React.FC<ImageOcclusionModalProps> = ({ open, onClose
     };
   };
 
-  const handlePointerDown = (e: React.PointerEvent) => {
-    if ((e.target as HTMLElement).closest('button')) return;
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest('button, input')) return;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {}
     const pt = getRelPct(e.clientX, e.clientY);
     setDragStart(pt);
     setDragCurr(pt);
   };
 
-  const handlePointerMove = (e: React.PointerEvent) => {
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!dragStart) return;
     setDragCurr(getRelPct(e.clientX, e.clientY));
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {}
     if (dragStart && dragCurr) {
       const x = Math.min(dragStart.x, dragCurr.x);
       const y = Math.min(dragStart.y, dragCurr.y);
@@ -112,6 +123,11 @@ const ImageOcclusionModal: React.FC<ImageOcclusionModalProps> = ({ open, onClose
         setMasks(prev => [...prev, { id: generateId(), x: Number(x.toFixed(1)), y: Number(y.toFixed(1)), w: Number(w.toFixed(1)), h: Number(h.toFixed(1)), label: `#${prev.length + 1}` }]);
       }
     }
+    setDragStart(null);
+    setDragCurr(null);
+  };
+
+  const handlePointerCancel = () => {
     setDragStart(null);
     setDragCurr(null);
   };
@@ -186,6 +202,7 @@ const ImageOcclusionModal: React.FC<ImageOcclusionModalProps> = ({ open, onClose
                 onPointerDown={handlePointerDown}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
+                onPointerCancel={handlePointerCancel}
                 className="relative w-full rounded-xl overflow-hidden border border-[var(--border)] select-none touch-none cursor-crosshair bg-black/20"
               >
                 <img src={imageData} alt="Occlusion target" className="w-full h-auto block pointer-events-none" />
@@ -233,11 +250,34 @@ const ImageOcclusionModal: React.FC<ImageOcclusionModalProps> = ({ open, onClose
               </div>
 
               {masks.length > 0 && (
-                <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
-                  <span>{masks.length} {isIt ? 'aree oscurate pronte' : 'occluded masks ready'}</span>
-                  <button type="button" onClick={() => setMasks([])} className="text-rose-400 hover:underline flex items-center gap-1">
-                    <Trash2 size={12} /> {isIt ? 'Pulisci tutto' : 'Clear masks'}
-                  </button>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
+                    <span>{masks.length} {isIt ? 'aree oscurate pronte (modifica etichette):' : 'occluded masks ready (edit labels):'}</span>
+                    <button type="button" onClick={() => setMasks([])} className="text-rose-400 hover:underline flex items-center gap-1">
+                      <Trash2 size={12} /> {isIt ? 'Pulisci tutto' : 'Clear masks'}
+                    </button>
+                  </div>
+                  <div className="grid sm:grid-cols-2 gap-2 max-h-36 overflow-y-auto custom-scrollbar pr-1">
+                    {masks.map((m, idx) => (
+                      <div key={m.id} className="flex items-center gap-2 bg-[var(--bg-input)] border border-[var(--border)] rounded-lg px-2.5 py-1.5">
+                        <span className="text-[10px] font-mono font-bold text-violet-500 shrink-0">#{idx + 1}</span>
+                        <input
+                          value={m.label || ''}
+                          onChange={(e) => setMasks(prev => prev.map(x => x.id === m.id ? { ...x, label: e.target.value } : x))}
+                          placeholder={isIt ? 'Etichetta area...' : 'Area label...'}
+                          className="flex-1 min-w-0 bg-transparent text-xs text-[var(--text-main)] outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setMasks(prev => prev.filter(x => x.id !== m.id))}
+                          className="text-[var(--text-muted)] hover:text-rose-500 p-0.5 shrink-0"
+                          title={isIt ? 'Rimuovi' : 'Remove'}
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
             </>

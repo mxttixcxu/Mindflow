@@ -206,14 +206,14 @@ export const translations = {
       copied: "Copied",
       toFlashcards: "Turn into Flashcards",
       generatingFlashcards: "Creating Flashcards...",
-      flashcardsCreated: "flashcards saved to your SM-2 Library!"
+      flashcardsCreated: "flashcards saved to your FSRS-5 Library!"
     },
     cardStudy: {
       title: "Active Study Center",
       subtitle: "Generate Flashcards or Simulated Exams from your material",
       upload: "Upload Study Material",
-      generating: "Forgiando Conoscenza...",
-      constructing: "Creazione Esame...",
+      generating: "Forging Knowledge...",
+      constructing: "Building Exam...",
       generate: "Generate Deck",
       front: "Front",
       back: "Back",
@@ -280,7 +280,7 @@ export const translations = {
       aiGeneratorTitle: "AI Deck & Exam Generator",
       notesOptional: "Lecture Notes / Syllabus (Optional)",
       continueToMode: "Continue to Study Mode",
-      autoSaveLibrary: "Auto-saved to your SM-2 Library",
+      autoSaveLibrary: "Auto-saved to your FSRS-5 Library",
       addCard: "Add Card",
       searchCards: "Search cards...",
       noCardsInDeck: "No cards yet. Add one above or import a CSV!",
@@ -462,16 +462,16 @@ export const translations = {
       memoryHealthShort: "Memory",
       heavyDaysLabel: "heavy days",
       activeRecallVolume: "Active Recall",
-      flashcardsMethod: "Flashcards SM-2",
+      flashcardsMethod: "Flashcards FSRS-5",
       simExamMethod: "Simulated Exams",
       reviewsUnit: "reviews",
       examsUnit: "exams",
-      retentionLabel: "SM-2 Retention",
+      retentionLabel: "FSRS-5 Retention",
       avgScoreLabel: "Avg Score",
       dynamicTips: {
         burnout: "Your cognitive load is high right now (including flashcards/exams and recent intensity). Take a 15–20 min offline break to lock in long-term memory.",
-        dueCards: "You have {count} SM-2 flashcards due today. Even a quick 10-minute review will strengthen retention and keep your streak alive.",
-        lowMemory: "Your Memory axis can grow fastest with Active Recall: review your Flashcards SM-2 decks or try an AI Simulated Exam.",
+        dueCards: "You have {count} FSRS-5 flashcards due today. Even a quick 10-minute review will strengthen retention and keep your streak alive.",
+        lowMemory: "Your Memory axis can grow fastest with Active Recall: review your Flashcards FSRS-5 decks or try an AI Simulated Exam.",
         lowConsistency: "Consistency beats marathons: even 10 minutes of flashcards or one short focus block daily will lift your curve fast.",
         lowAttention: "Try shorter distraction-free focus sprints (25–35 min) and park stray thoughts to boost your Attention score."
       },
@@ -640,7 +640,7 @@ export const translations = {
       whiteNoise: "White Noise",
       pinkNoise: "Pink Noise",
       binauralAlpha: "Alpha 10Hz",
-      binauralBeta: "Beta 16Hz"
+      binauralBeta: "Beta 18Hz"
     },
     auth: {
       welcome: "MindFlow",
@@ -940,7 +940,7 @@ export const translations = {
       copied: "Copiato",
       toFlashcards: "Trasforma in Flashcard",
       generatingFlashcards: "Creazione Flashcard...",
-      flashcardsCreated: "flashcard salvate nella Libreria SM-2!"
+      flashcardsCreated: "flashcard salvate nella Libreria FSRS-5!"
     },
     cardStudy: {
       title: "Centro Studio Attivo",
@@ -1014,7 +1014,7 @@ export const translations = {
       aiGeneratorTitle: "Generatore AI (Mazzi & Esami)",
       notesOptional: "Appunti / Programma di Studio (Opzionale)",
       continueToMode: "Procedi alla Scelta Modalità",
-      autoSaveLibrary: "Salvato automaticamente nella Libreria SM-2",
+      autoSaveLibrary: "Salvato automaticamente nella Libreria FSRS-5",
       addCard: "Aggiungi Carta",
       searchCards: "Cerca nelle carte...",
       noCardsInDeck: "Nessuna carta in questo mazzo. Aggiungine una sopra o importa un file CSV!",
@@ -1196,16 +1196,16 @@ export const translations = {
       memoryHealthShort: "Memoria",
       heavyDaysLabel: "gg intensi",
       activeRecallVolume: "Studio Attivo",
-      flashcardsMethod: "Flashcard SM-2",
+      flashcardsMethod: "Flashcard FSRS-5",
       simExamMethod: "Esami Simulati",
       reviewsUnit: "ripassi",
       examsUnit: "esami",
-      retentionLabel: "Ritenzione SM-2",
+      retentionLabel: "Ritenzione FSRS-5",
       avgScoreLabel: "Voto Medio",
       dynamicTips: {
         burnout: "Il tuo carico cognitivo è alto (tra focus, flashcard, esami e giorni intensi). Stacca 15–20 minuti per consolidare la memoria.",
-        dueCards: "Hai {count} flashcard SM-2 da ripassare oggi: bastano 10 minuti per fissarle nella memoria a lungo termine e mantenere la serie.",
-        lowMemory: "L'asse Memoria cresce più velocemente con l'Active Recall: ripassa un mazzo di Flashcard SM-2 o fai un Esame Simulato.",
+        dueCards: "Hai {count} flashcard FSRS-5 da ripassare oggi: bastano 10 minuti per fissarle nella memoria a lungo termine e mantenere la serie.",
+        lowMemory: "L'asse Memoria cresce più velocemente con l'Active Recall: ripassa un mazzo di Flashcard FSRS-5 o fai un Esame Simulato.",
         lowConsistency: "La costanza batte le maratone: anche 10 minuti di flashcard o un breve blocco focus al giorno fanno salire subito il DNA.",
         lowAttention: "Prova blocchi più brevi senza distrazioni (25–35 min) usando il parcheggio distrazioni per alzare l'Attenzione."
       },
@@ -1374,7 +1374,7 @@ export const translations = {
       whiteNoise: "Bianco",
       pinkNoise: "Rosa",
       binauralAlpha: "Alpha 10Hz",
-      binauralBeta: "Beta 16Hz"
+      binauralBeta: "Beta 18Hz"
     },
     auth: {
       welcome: "MindFlow",

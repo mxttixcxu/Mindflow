@@ -32,7 +32,23 @@ const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className }) => {
   const menuRef = useRef<HTMLDivElement>(null);
   const touchStateRef = useRef<{ lastX: number; lastY: number; pinchDist?: number } | null>(null);
 
-  const isLight = settings.theme === 'light' || settings.theme === 'sepia';
+  const [systemPrefersDark, setSystemPrefersDark] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? true : true
+  );
+
+  useEffect(() => {
+    if (settings.theme !== 'system' || typeof window === 'undefined' || !window.matchMedia) return;
+    const mql = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
+    setSystemPrefersDark(mql.matches);
+    mql.addEventListener?.('change', onChange);
+    return () => mql.removeEventListener?.('change', onChange);
+  }, [settings.theme]);
+
+  const isLight =
+    settings.theme === 'light' ||
+    settings.theme === 'sepia' ||
+    (settings.theme === 'system' && !systemPrefersDark);
 
   const repairMermaidCode = (badCode: string): string => {
     let fixed = badCode.trim();
@@ -192,7 +208,7 @@ const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className }) => {
     setIsExporting(true);
     try {
       const computedStyle = window.getComputedStyle(document.body);
-      const bgColor = computedStyle.getPropertyValue('--bg-main').trim() || (isLight ? '#f4f4f5' : '#0b0b0b');
+      const bgColor = computedStyle.getPropertyValue('--bg-main').trim() || (isLight ? '#f4f7fb' : '#0b0b0b');
       const scale = 2;
       const canvas = document.createElement('canvas');
       canvas.width = width * scale;

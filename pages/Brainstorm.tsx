@@ -86,26 +86,39 @@ const Brainstorm = () => {
         }
       );
 
-      // Normalize subtasks into { title, date } with distributed dates!
+      // Normalize subtasks into { title, date } with distributed dates (preserving optional exam/project dates!)
       const today = getLocalDate();
+      const validProjectIds = new Set(projects.map(p => p.id));
+      const validTestIds = new Set(tests.filter(ex => ex.type !== 'simulation').map(ex => ex.id));
+
       const normalizedProjects = (data.projects || []).map((proj: any) => {
-        const dl = normalizeDate(proj.deadline);
+        const dl = typeof proj.deadline === 'string' && proj.deadline.trim() ? normalizeDate(proj.deadline) : '';
         const rawSubs = Array.isArray(proj.subtasks) ? proj.subtasks : [];
         const subtasks = rawSubs.map((st: any, idx: number) => {
           if (typeof st === 'string') {
-            return { title: st, date: distributeSubtaskDate(today, dl, idx, rawSubs.length) };
+            return { title: st, date: dl ? distributeSubtaskDate(today, dl, idx, rawSubs.length) : today };
           }
           return {
             title: String(st?.title || '').trim(),
-            date: st?.date ? normalizeDate(st.date) : distributeSubtaskDate(today, dl, idx, rawSubs.length),
+            date: st?.date ? normalizeDate(st.date) : (dl ? distributeSubtaskDate(today, dl, idx, rawSubs.length) : today),
           };
         }).filter((s: any) => s.title);
         return { ...proj, deadline: dl, subtasks };
       });
 
       setResult({
-        tasks: (data.tasks || []).map((tk: any) => ({ ...tk, date: normalizeDate(tk.date), priority: (tk.priority || 'medium').toLowerCase() })),
-        tests: (data.tests || []).map((ex: any) => ({ ...ex, date: normalizeDate(ex.date), cfu: Number(ex.cfu) || 6 })),
+        tasks: (data.tasks || []).map((tk: any) => ({
+          ...tk,
+          date: normalizeDate(tk.date),
+          priority: (tk.priority || 'medium').toLowerCase(),
+          projectId: tk.projectId && validProjectIds.has(tk.projectId) ? tk.projectId : undefined,
+          testId: tk.testId && validTestIds.has(tk.testId) ? tk.testId : undefined,
+        })),
+        tests: (data.tests || []).map((ex: any) => ({
+          ...ex,
+          date: typeof ex.date === 'string' && ex.date.trim() ? normalizeDate(ex.date) : '',
+          cfu: Number(ex.cfu) || 6,
+        })),
         projects: normalizedProjects,
       });
       markBrainstormUsed();
@@ -145,7 +158,7 @@ const Brainstorm = () => {
         id: generateId(),
         title: testItem.title.trim(),
         subject: testItem.subject || undefined,
-        date: normalizeDate(testItem.date),
+        date: typeof testItem.date === 'string' && testItem.date.trim() ? normalizeDate(testItem.date) : undefined,
         maxScore: 30,
         cfu: Math.max(0, Number(testItem.cfu) || 6),
         type: 'real'
@@ -157,19 +170,21 @@ const Brainstorm = () => {
       const linkedTasks: Task[] = [];
       const newProjects: Project[] = result.projects.filter((p: any) => p.title?.trim()).map((projItem: any) => {
         const projId = generateId();
-        const deadline = normalizeDate(projItem.deadline);
+        const deadline = typeof projItem.deadline === 'string' && projItem.deadline.trim() ? normalizeDate(projItem.deadline) : undefined;
+        const fallbackDate = deadline || getLocalDate();
         const subTaskObjs: Task[] = (projItem.subtasks || [])
           .filter((st: any) => (typeof st === 'string' ? st : st?.title)?.trim())
           .map((st: any) => ({
             id: generateId(),
             title: (typeof st === 'string' ? st : st.title).trim(),
             completed: false,
-            date: typeof st === 'string' ? deadline : normalizeDate(st.date || deadline),
+            date: typeof st === 'string' ? fallbackDate : normalizeDate(st.date || fallbackDate),
             projectId: projId,
             priority: 'medium'
           }));
         linkedTasks.push(...subTaskObjs);
-        return { id: projId, title: projItem.title.trim(), deadline, tasks: subTaskObjs };
+        // Never duplicate subtasks inside `project.tasks` — they live canonically in `tasks` linked by `projectId`
+        return { id: projId, title: projItem.title.trim(), deadline, tasks: [] };
       });
       if (newProjects.length > 0) { addProjects(newProjects); projectsCount += newProjects.length; }
       if (linkedTasks.length > 0) { addTasks(linkedTasks); tasksCount += linkedTasks.length; }
@@ -228,7 +243,7 @@ const Brainstorm = () => {
         />
 
         {attachedFile && (
-          <div className="mx-4 sm:mx-6 mb-3 inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-violet-500/10 border border-violet-500/30 text-xs text-violet-300">
+          <div className="mx-4 sm:mx-6 mb-3 inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-violet-500/10 border border-violet-500/30 text-xs text-violet-700 dark:text-violet-300 max-w-[calc(100%-2rem)]">
             <Paperclip size={13} />
             <span className="truncate max-w-[240px]">{attachedFile.name}</span>
             <button type="button" onClick={() => setAttachedFile(null)} className="hover:text-rose-400"><X size={13} /></button>

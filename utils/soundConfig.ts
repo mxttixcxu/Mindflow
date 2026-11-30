@@ -45,7 +45,7 @@ export const SOUND_COLORS: Record<SoundType, string> = {
   space: '#c084fc',
   waves: '#22d3ee',
   electric: '#f59e0b',
-  whiteNoise: '#e2e8f0',
+  whiteNoise: '#64748b',
   pinkNoise: '#f472b6',
   binauralAlpha: '#8b5cf6',
   binauralBeta: '#06b6d4',

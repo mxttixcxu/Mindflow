@@ -1,4 +1,6 @@
 import { StudyDNA, Attachment, QuizQuestion, QuizEvaluation, Test, OcclusionMask, WrittenExamMode, ExamDifficulty } from '../types';
+import { dbService } from './DatabaseService';
+import { syncService } from './SyncService';
 
 const getLocalDate = () => {
   const d = new Date();
@@ -13,7 +15,43 @@ function emitWakeStatus(waking: boolean) {
   }
 }
 
-async function fetchWithWakeTracking(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+let sessionRefreshInFlight: Promise<boolean> | null = null;
+
+/**
+ * Quietly refreshes the HttpOnly `mindflow_session` cookie using the logged-in user's
+ * local credential hash so authenticated `/api/gemini/*` and `/api/vault/*` calls succeed seamlessly.
+ */
+export async function ensureServerSessionCookie(): Promise<boolean> {
+  if (sessionRefreshInFlight) return sessionRefreshInFlight;
+  sessionRefreshInFlight = (async () => {
+    try {
+      const uid = localStorage.getItem('mindflow_user_id');
+      if (!uid) return false;
+      const userRec = dbService.getUserById(uid);
+      if (!userRec) return false;
+      const hash = dbService.getUserPasswordHash(userRec);
+      if (!hash) return false;
+
+      const authRes = await syncService.remoteAuth(userRec.email, hash, Date.now(), { isHash: true });
+      if (authRes.found && authRes.authorized) return true;
+      if (!authRes.found && !authRes.networkError && !authRes.serverOutdated) {
+        const bundle = dbService.exportUserBundle(uid);
+        if (bundle) {
+          const pushRes = await syncService.pushBundle(bundle);
+          return Boolean(pushRes.ok);
+        }
+      }
+      return false;
+    } catch {
+      return false;
+    } finally {
+      sessionRefreshInFlight = null;
+    }
+  })();
+  return sessionRefreshInFlight;
+}
+
+export async function fetchWithWakeTracking(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   let triggeredSlow = false;
   const timer = setTimeout(() => {
     triggeredSlow = true;
@@ -21,8 +59,17 @@ async function fetchWithWakeTracking(input: RequestInfo | URL, init?: RequestIni
     emitWakeStatus(true);
   }, 3500);
 
+  const mergedInit: RequestInit = { credentials: 'same-origin', ...(init || {}) };
+
   try {
-    return await fetch(input, init);
+    let res = await fetch(input, mergedInit);
+    if (res.status === 401 && !mergedInit.signal?.aborted) {
+      const refreshed = await ensureServerSessionCookie();
+      if (refreshed && !mergedInit.signal?.aborted) {
+        res = await fetch(input, mergedInit);
+      }
+    }
+    return res;
   } finally {
     clearTimeout(timer);
     if (triggeredSlow) {
@@ -68,8 +115,8 @@ export const generateChatTitle = async (message: string): Promise<string> => {
 export const parseBrainstormInput = async (
   input: string,
   options?: {
-    existingProjects?: { id: string; title: string; deadline: string }[];
-    existingTests?: { id: string; title: string; subject?: string; date: string }[];
+    existingProjects?: { id: string; title: string; deadline?: string }[];
+    existingTests?: { id: string; title: string; subject?: string; date?: string }[];
     files?: { base64: string; mimeType: string }[];
     fileUris?: { uri: string; mimeType: string }[];
   }
@@ -147,14 +194,15 @@ export const generateFlashcardsStream = async (
     }),
   });
 
-  // Never double-execute on client 4xx errors (400/401/403/429)
+  // Only fall back to non-streaming when the stream route is unavailable (404/405/501).
+  // Never double-execute a full Gemini generation on 4xx or 500/502/504 timeouts!
   if (!response.ok) {
-    if (response.status >= 400 && response.status < 500 && response.status !== 404) {
-      const errData = await response.json().catch(() => ({}));
-      throw new Error(errData?.error || `Flashcards error (${response.status})`);
+    if (response.status === 404 || response.status === 405 || response.status === 501) {
+      const cards = await generateFlashcards(files, language, topicOrNotes, options);
+      return { cards };
     }
-    const cards = await generateFlashcards(files, language, topicOrNotes, options);
-    return { cards };
+    const errData = await response.json().catch(() => ({}));
+    throw new Error(errData?.error || `Flashcards error (${response.status})`);
   }
 
   if (!response.body) {
@@ -332,11 +380,11 @@ export const getCoachResponseStream = async (
   });
 
   if (!response.ok) {
-    if (response.status >= 400 && response.status < 500 && response.status !== 404) {
-      const errData = await response.json().catch(() => ({}));
-      throw new Error(errData?.error || `AI request failed (${response.status})`);
+    if (response.status === 404 || response.status === 405 || response.status === 501) {
+      return getCoachResponse(history, message, contextData, currentAttachments, language, options?.vaultFiles);
     }
-    return getCoachResponse(history, message, contextData, currentAttachments, language, options?.vaultFiles);
+    const errData = await response.json().catch(() => ({}));
+    throw new Error(errData?.error || `AI request failed (${response.status})`);
   }
 
   if (!response.body) {
@@ -495,6 +543,8 @@ export const finishOralExam = async (params: {
   topic: string;
   files?: { base64: string; mimeType: string }[];
   fileUris?: { uri: string; mimeType?: string }[];
+  turnFiles?: { base64: string; mimeType: string }[];
+  turnFileUris?: { uri: string; mimeType?: string }[];
   transcript: { role: 'professor' | 'student'; text: string }[];
   language: 'it' | 'en';
 }) => postJson<OralExamFinalResult>('/api/gemini/oral-exam', { ...params, action: 'finish' });
@@ -555,7 +605,7 @@ export const startDeepResearch = async (topic: string, language: 'it' | 'en') =>
   );
 
 export const pollDeepResearch = async (id: string) => {
-  const res = await fetch(`/api/gemini/deep-research/${encodeURIComponent(id)}`, { cache: 'no-store' });
+  const res = await fetchWithWakeTracking(`/api/gemini/deep-research/${encodeURIComponent(id)}`, { cache: 'no-store' });
   if (!res.ok) throw new Error(`Deep Research poll failed (${res.status})`);
   return (await res.json()) as { id: string; status: string; text?: string; error?: string };
 };

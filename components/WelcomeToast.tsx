@@ -62,7 +62,8 @@ const WelcomeToast = () => {
 
   if (!isVisible) return null;
 
-  const isLight = settings.theme === 'light' || settings.theme === 'sepia';
+  const prefersDark = typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+  const isLight = settings.theme === 'light' || settings.theme === 'sepia' || (settings.theme === 'system' && !prefersDark);
 
   return (
     <div className="fixed top-[calc(1rem+env(safe-area-inset-top))] inset-x-0 z-[100] flex justify-center pointer-events-none px-4">
@@ -77,8 +78,8 @@ const WelcomeToast = () => {
         </div>
         <div className="flex-1 text-center min-w-0">
           <h3 className="text-sm font-bold font-sans tracking-tight truncate">{message.title}</h3>
-          <p className="text-[10px] font-mono uppercase tracking-wider mt-0.5 flex items-center justify-center gap-1 text-[var(--text-muted)] truncate">
-            <Terminal size={10} /> {message.subtitle}
+          <p className="text-[10px] font-mono uppercase tracking-wider mt-0.5 flex items-center justify-center gap-1 text-[var(--text-muted)] min-w-0 overflow-hidden">
+            <Terminal size={10} className="shrink-0" /> <span className="truncate min-w-0">{message.subtitle}</span>
           </p>
         </div>
         <div className="shrink-0 w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shadow-[0_0_10px_#10b981]"></div>

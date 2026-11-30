@@ -213,6 +213,7 @@ const CoachActionCard: React.FC<CoachActionCardProps> = ({ plan, actionId }) => 
   const [selectedDeleteTasks, setSelectedDeleteTasks] = useState<boolean[]>(() => resolvedDeleteTasks.map(() => true));
   const [applied, setApplied] = useState<boolean>(() => isActionApplied(actionId, user?.id));
 
+  // Reset edits ONLY when actionId or user changes (NEVER when parent re-renders with a fresh `plan` reference!)
   useEffect(() => {
     const nextTasks = buildInitialTasks();
     const nextSessions = buildInitialSessions();
@@ -235,7 +236,7 @@ const CoachActionCard: React.FC<CoachActionCardProps> = ({ plan, actionId }) => 
     setSelectedDeleteTasks(nextDeletes.map(() => true));
     setApplied(isActionApplied(actionId, user?.id));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [actionId, user?.id, plan]);
+  }, [actionId, user?.id]);
 
   // Existing per-day calendar load & duplicate lookup
   const existingDayLoad = useMemo(() => {
@@ -380,30 +381,31 @@ const CoachActionCard: React.FC<CoachActionCardProps> = ({ plan, actionId }) => 
       });
     });
 
-    // 5. New Tests
+    // 5. New Tests (preserve optional dates — never coerce blank date to today!)
     tests.forEach((item, idx) => {
       if (!selectedTests[idx]) return;
       testsToAdd.push({
         id: generateId(),
         title: item.title,
         subject: item.subject || 'General',
-        date: normalizeDate(item.date),
+        date: item.date ? normalizeDate(item.date) : undefined,
         maxScore: 30,
         cfu: item.cfu ?? 6,
         type: 'real',
       });
     });
 
-    // 6. New Projects + Subtasks
+    // 6. New Projects + Subtasks (preserve optional deadline)
     projects.forEach((item, idx) => {
       if (!selectedProjects[idx]) return;
       const projId = generateId();
-      const deadline = normalizeDate(item.deadline);
+      const deadline = item.deadline ? normalizeDate(item.deadline) : undefined;
+      const fallbackTaskDate = deadline || getLocalToday();
       const subTaskObjs: Task[] = (item.subtasks || []).map(st => ({
         id: generateId(),
         title: st,
         completed: false,
-        date: deadline,
+        date: fallbackTaskDate,
         projectId: projId,
         priority: 'medium',
       }));
@@ -416,7 +418,7 @@ const CoachActionCard: React.FC<CoachActionCardProps> = ({ plan, actionId }) => 
       tasksToAdd.push(...subTaskObjs);
     });
 
-    // 7. New Planned Study Sessions (preserving testId!)
+    // 7. New Planned Study Sessions (preserving testId & preSession.method!)
     editableSessions.forEach((item, idx) => {
       if (!selectedSessions[idx] || !item.title.trim()) return;
       const sessionObj: Session = {
@@ -425,6 +427,9 @@ const CoachActionCard: React.FC<CoachActionCardProps> = ({ plan, actionId }) => 
         date: normalizeDate(item.date),
         durationMinutes: Math.max(5, Math.min(180, Number(item.durationMinutes) || 35)),
         completed: false,
+        ...(item.method
+          ? { preSession: { when: '', method: item.method, why: item.title.trim() } }
+          : {}),
         ...(item.testId ? { testId: item.testId } : {}),
       };
       addSession(sessionObj);
@@ -600,6 +605,24 @@ const CoachActionCard: React.FC<CoachActionCardProps> = ({ plan, actionId }) => 
                         }
                         className="text-[10px] font-mono font-bold bg-amber-500/10 border border-amber-500/30 rounded px-1.5 py-0.5 text-amber-600 dark:text-amber-400 outline-none"
                       />
+                      <div className="flex items-center bg-[var(--bg-input)] border border-[var(--border)] rounded px-1 py-0.5">
+                        <input
+                          type="number"
+                          min={5}
+                          max={180}
+                          step={5}
+                          disabled={applied}
+                          value={item.newDurationMinutes ?? item.originalDuration}
+                          onChange={(e) => {
+                            const v = Math.max(5, Math.min(180, Number(e.target.value) || item.originalDuration));
+                            setEditableReschedSessions(prev =>
+                              prev.map((x, i) => (i === idx ? { ...x, newDurationMinutes: v } : x))
+                            );
+                          }}
+                          className="w-8 text-[10px] font-mono text-right bg-transparent text-amber-600 dark:text-amber-400 font-bold outline-none"
+                        />
+                        <span className="text-[9px] font-mono text-[var(--text-muted)] ml-0.5">m</span>
+                      </div>
                     </div>
                   </div>
                   {item.reason && (

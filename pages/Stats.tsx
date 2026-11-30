@@ -5,6 +5,7 @@ import { getAccentPalette } from '../utils/themeConfig';
 import { addDaysToLocalDate, parseLocalDate } from '../utils/dateUtils';
 import { aggregateDailyStudyActivity, DailyStudyActivity } from '../utils/studyActivity';
 import { isCardDue, computeTrueRetention } from '../utils/sm2';
+import { computeWeightedGPA } from '../utils/gpa';
 import { SavedHypotheticalExam } from '../types';
 import {
   Tooltip, ResponsiveContainer, Radar, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis,
@@ -279,29 +280,13 @@ const Stats = () => {
     return { bars, avgWeekly, thisWeekHours };
   }, [sessions, decks, tests, tasks, locale]);
 
-  // --- REAL GRADUATION STATS & WHAT-IF SIMULATOR (EXCLUDING SIMULATIONS) ---
+  // --- REAL GRADUATION STATS & WHAT-IF SIMULATOR (UNIFIED WITH utils/gpa.ts — RESPECTS 0 CFU & 30L) ---
   const graduationMetrics = useMemo(() => {
-    const realGraded = tests.filter(
-      item =>
-        item.type !== 'simulation' &&
-        ((item.grade !== undefined && item.grade !== null && !isNaN(Number(item.grade)) && Number(item.grade) > 0) ||
-          Boolean(item.cumLaude))
-    );
-
-    let realWeightedSum = 0;
-    let realCfu = 0;
-
-    realGraded.forEach(item => {
-      const max = Number(item.maxScore) && Number(item.maxScore) > 0 ? Number(item.maxScore) : 30;
-      const rawVal = item.cumLaude ? max : Number(item.grade);
-      const norm30 = (rawVal / max) * 30;
-      const cfu = Number(item.cfu) > 0 ? Number(item.cfu) : 6;
-      realWeightedSum += norm30 * cfu;
-      realCfu += cfu;
-    });
-
-    const currentAvg = realCfu > 0 ? realWeightedSum / realCfu : 0;
-    const currentBase110 = currentAvg > 0 ? (currentAvg * 110) / 30 : 0;
+    const base = computeWeightedGPA(tests);
+    const realWeightedSum = base.weightedSum;
+    const realCfu = base.totalCfu;
+    const currentAvg = base.average30;
+    const currentBase110 = base.base110;
 
     // Combine with What-If hypothetical exams
     let simWeightedSum = realWeightedSum;
@@ -317,7 +302,7 @@ const Stats = () => {
     const projectedBase110 = projectedAvg > 0 ? (projectedAvg * 110) / 30 : 0;
 
     return {
-      realCount: realGraded.length,
+      realCount: base.gradedCount,
       realCfu,
       currentAvg,
       currentBase110,
@@ -396,39 +381,30 @@ const Stats = () => {
     setSimLabel('');
   };
 
-  // --- AI GRADE PREDICTION ---
+  // --- AI GRADE PREDICTION (strict weak ordering + unified GPA weights) ---
   const gradePrediction = useMemo(() => {
-    const gradedTests = tests.filter(item =>
-      item.type !== 'simulation' &&
-      ((item.grade !== undefined && item.grade !== null && !isNaN(Number(item.grade)) && Number(item.grade) > 0) ||
-        Boolean(item.cumLaude))
-    );
+    const gpa = computeWeightedGPA(tests);
+    const gradedTests = gpa.gradedTests;
 
     if (gradedTests.length === 0) {
       return { score: 0, currentActual: 0, confidence: 'none', base: 0, hasGrades: false };
     }
 
-    const sortedTests = [...gradedTests].sort((a, b) => {
-      if (!a.date) return -1;
-      if (!b.date) return 1;
-      return a.date.localeCompare(b.date);
-    });
+    const sortedTests = [...gradedTests].sort((a, b) => (a.date || '').localeCompare(b.date || ''));
 
-    let weightedSum = 0;
-    let totalWeights = 0;
     const normalizedValues: { val: number; weight: number }[] = [];
-
     sortedTests.forEach(item => {
       const max = Number(item.maxScore) && Number(item.maxScore) > 0 ? Number(item.maxScore) : 30;
       const gradeVal = item.cumLaude ? max : Number(item.grade);
-      const normalized = item.cumLaude ? 30.5 : Math.min(30, (gradeVal / max) * 30);
-      const weight = Number(item.cfu) && Number(item.cfu) > 0 ? Number(item.cfu) : 6;
-      normalizedValues.push({ val: normalized, weight });
-      weightedSum += normalized * weight;
-      totalWeights += weight;
+      const normalized = Math.min(30, Math.max(0, (gradeVal / max) * 30));
+      const weight =
+        item.cfu !== undefined && item.cfu !== null && !Number.isNaN(Number(item.cfu))
+          ? Math.max(0, Number(item.cfu))
+          : 6;
+      if (weight > 0) normalizedValues.push({ val: normalized, weight });
     });
 
-    const weightedAverage = totalWeights > 0 ? weightedSum / totalWeights : 0;
+    const weightedAverage = gpa.average30;
     let prediction = weightedAverage;
     let confidence: 'High' | 'Medium' | 'Low' = 'Low';
 
@@ -453,14 +429,14 @@ const Stats = () => {
       confidence = normalizedValues.length >= 4 ? 'High' : 'Medium';
     }
 
-    const clampedPrediction = Math.min(30.5, Math.max(0, Math.round(prediction * 10) / 10));
+    const clampedPrediction = Math.min(30, Math.max(0, Math.round(prediction * 10) / 10));
 
     return {
       score: clampedPrediction,
       currentActual: Math.round(weightedAverage * 10) / 10,
       confidence,
       base: normalizedValues.length,
-      hasGrades: true
+      hasGrades: normalizedValues.length > 0
     };
   }, [tests]);
 
@@ -574,13 +550,16 @@ const Stats = () => {
     });
 
     if (flashcardStats.totalReviews > 0) {
+      const retPct = trueRetention.pct;
       rows.push({
         key: 'Flashcards',
         name: t('stats.flashcardsMethod'),
         countLabel: `${flashcardStats.totalReviews} ${t('stats.reviewsUnit')}`,
-        metricLabel: t('stats.retentionLabel'),
-        valueLabel: `${flashcardStats.retentionPct}%`,
-        barPct: flashcardStats.retentionPct,
+        metricLabel: trueRetention.isTrueLog
+          ? t('stats.retentionLabel')
+          : `${t('stats.retentionLabel')} (${isIt ? 'stima' : 'est.'})`,
+        valueLabel: `${retPct}%`,
+        barPct: retPct,
         sortWeight: Math.max(12, Math.round(flashcardStats.totalReviews * 1.5)),
       });
     }
@@ -602,7 +581,7 @@ const Stats = () => {
     }
 
     return rows.sort((a, b) => b.sortWeight - a.sortWeight);
-  }, [completedSessions, flashcardStats, simulatedExams, t]);
+  }, [completedSessions, flashcardStats, trueRetention, simulatedExams, isIt, t]);
 
   useEffect(() => {
     if (dna.burnoutRisk === 'Critical' || dna.burnoutRisk === 'High') {

@@ -2,41 +2,84 @@ import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { VaultDocument } from '../types';
 import { useStudy } from '../context/StudyContext';
-import { idbGetVaultBlob } from '../utils/indexedDb';
-import { uploadToGeminiFiles } from '../services/geminiService';
+import { idbGetVaultBlob, idbSaveVaultBlob } from '../utils/indexedDb';
+import { uploadFileRawToGemini, uploadToGeminiFiles } from '../services/geminiService';
+import { syncService } from '../services/SyncService';
 import { FolderArchive, X, Check, FileText, Image as ImageIcon, Cloud, Film, Music, FileSpreadsheet, FileCode } from 'lucide-react';
-import { categorizeMedia } from '../utils/mediaFiles';
+import { categorizeMedia, fileToBase64 } from '../utils/mediaFiles';
+
+function base64ToFile(base64: string, mimeType: string, fileName: string): File {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new File([bytes], fileName, { type: mimeType });
+}
 
 /**
  * Ensures a VaultDocument is ready to send to any Gemini endpoint:
  * - If its Gemini Files API URI is still fresh (<46h old), returns { fileUri } directly (0 upload latency!).
- * - Otherwise loads its local blob from IndexedDB, uploads to Gemini Files API, updates metadata, or falls back to inline base64!
+ * - Otherwise loads its local blob from IndexedDB (or hydrates it transparently from Cloud Vault Storage if uploaded on another device!).
+ * - Uploads via streaming `/api/gemini/files/upload-raw` to refresh the 48h Gemini URI, updating metadata.
  */
 export async function resolveVaultDocumentForAI(
   doc: VaultDocument,
-  updateVaultDocument: (id: string, updates: Partial<VaultDocument>) => void
+  updateVaultDocument: (id: string, updates: Partial<VaultDocument>) => void,
+  options?: { requireCacheRefresh?: boolean }
 ): Promise<{
   fileUri?: { uri: string; mimeType: string; name?: string };
   inlineFile?: { mimeType: string; data: string; name?: string };
 }> {
   const now = Date.now();
-  if (doc.geminiFileUri && doc.geminiFileExpiresAt && doc.geminiFileExpiresAt - now > 2 * 60 * 60 * 1000) {
+  if (!options?.requireCacheRefresh && doc.geminiFileUri && doc.geminiFileExpiresAt && doc.geminiFileExpiresAt - now > 2 * 60 * 60 * 1000) {
     return {
       fileUri: { uri: doc.geminiFileUri, mimeType: doc.mimeType, name: doc.fileName }
     };
   }
 
-  const blob = await idbGetVaultBlob(doc.id);
-  const base64 = blob?.base64;
+  let blob = await idbGetVaultBlob(doc.id);
+  let base64 = blob?.base64;
+
+  // Cross-device hydration: fetch binary blob from Cloud Vault Storage if not in local IndexedDB
   if (!base64) {
-    if (doc.geminiFileUri) {
-      return { fileUri: { uri: doc.geminiFileUri, mimeType: doc.mimeType, name: doc.fileName } };
+    try {
+      const cloudBlob = await syncService.downloadVaultBlobCloud(doc.id);
+      if (cloudBlob && cloudBlob.size > 0) {
+        const mime = cloudBlob.type || doc.mimeType;
+        const downloadedFile = new File([cloudBlob], doc.fileName, { type: mime });
+        base64 = await fileToBase64(downloadedFile);
+        await idbSaveVaultBlob({ id: doc.id, base64, mimeType: mime, fileName: doc.fileName }).catch(() => {});
+      }
+    } catch {
+      // ignore cloud fetch miss, handled below
     }
-    throw new Error(`File "${doc.fileName}" non trovato nella cache locale di questo dispositivo. Ricaricalo nel Knowledge Vault.`);
+  }
+
+  if (!base64) {
+    // Only reuse an existing Gemini URI if it has NOT expired
+    const stillValid = Boolean(doc.geminiFileUri && (!doc.geminiFileExpiresAt || doc.geminiFileExpiresAt > now));
+    if (stillValid && !options?.requireCacheRefresh) {
+      return { fileUri: { uri: doc.geminiFileUri!, mimeType: doc.mimeType, name: doc.fileName } };
+    }
+    throw new Error(
+      `File "${doc.fileName}" non trovato né in locale né nel Cloud Vault (o cache Gemini scaduta). Ricaricalo nel Knowledge Vault.`
+    );
   }
 
   try {
-    const uploaded = await uploadToGeminiFiles(base64, doc.mimeType, doc.fileName);
+    let uploaded: { uri: string; mimeType?: string; expiresAt: number };
+    try {
+      const file = base64ToFile(base64, doc.mimeType, doc.fileName);
+      uploaded = await uploadFileRawToGemini(file, { mimeType: doc.mimeType });
+    } catch (rawErr) {
+      // Fallback to JSON base64 upload only for files under ~25 MB
+      if (base64.length < 34 * 1024 * 1024) {
+        uploaded = await uploadToGeminiFiles(base64, doc.mimeType, doc.fileName);
+      } else {
+        throw rawErr;
+      }
+    }
     updateVaultDocument(doc.id, {
       geminiFileUri: uploaded.uri,
       geminiFileExpiresAt: uploaded.expiresAt,
@@ -44,11 +87,17 @@ export async function resolveVaultDocumentForAI(
     return {
       fileUri: { uri: uploaded.uri, mimeType: uploaded.mimeType || doc.mimeType, name: doc.fileName }
     };
-  } catch {
-    // Fallback cleanly to inline base64 if Files API is unreachable
-    return {
-      inlineFile: { mimeType: doc.mimeType, data: base64, name: doc.fileName }
-    };
+  } catch (err) {
+    if (options?.requireCacheRefresh) {
+      throw err;
+    }
+    // Fallback cleanly to inline base64 only for smaller files
+    if (base64.length < 34 * 1024 * 1024) {
+      return {
+        inlineFile: { mimeType: doc.mimeType, data: base64, name: doc.fileName }
+      };
+    }
+    throw err;
   }
 }
 

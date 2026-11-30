@@ -21,7 +21,7 @@ import {
   fileToBase64,
   extractDroppedFiles
 } from '../../utils/mediaFiles';
-import { VaultDocument } from '../../types';
+import { VaultDocument, FlashcardDeck } from '../../types';
 import VaultPickerModal, { resolveVaultDocumentForAI } from '../VaultPickerModal';
 import VoiceMicButton from '../VoiceMicButton';
 import RichText from '../RichText';
@@ -39,7 +39,7 @@ interface OralExamViewProps {
   files?: { base64: string; mimeType: string; name?: string }[];
   fileUris?: { uri: string; mimeType: string; name?: string }[];
   onClose: () => void;
-  onOpenDeck?: (deckId: string) => void;
+  onOpenDeck?: (deckId: string, createdDeck?: FlashcardDeck) => void;
 }
 
 type Persona = 'socratic' | 'strict' | 'supportive';
@@ -175,6 +175,7 @@ const OralExamView: React.FC<OralExamViewProps> = ({
   const setupFileInputRef = useRef<HTMLInputElement>(null);
   const turnFileInputRef = useRef<HTMLInputElement>(null);
   const objectUrlsRef = useRef<Set<string>>(new Set());
+  const submittedTurnItemsRef = useRef<OralAttachmentItem[]>([]);
 
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -427,8 +428,8 @@ const OralExamView: React.FC<OralExamViewProps> = ({
   const uploadingTurnCount = turnAttachments.filter(a => a.status === 'uploading').length;
   const readyTurnCount = turnAttachments.filter(a => a.status === 'ready').length;
 
-  const speakProfessor = (text: string) => {
-    if (!autoSpeakProf || !text) return;
+  const speakProfessor = (text: string, force = false) => {
+    if ((!autoSpeakProf && !force) || !text) return;
     speakNatural(text, settings.language, {
       useNeuralTTS: useNeuralVoice,
       voice: persona === 'strict' ? 'Fenrir' : persona === 'supportive' ? 'Aoede' : 'Charon',
@@ -496,8 +497,10 @@ const OralExamView: React.FC<OralExamViewProps> = ({
     }));
     const displayText = cleaned || (isIt ? `[Allegato inviato: ${readyTurns.map(a => a.name).join(', ')}]` : `[Attached: ${readyTurns.map(a => a.name).join(', ')}]`);
 
+    const prevTranscript = transcript;
+    const prevTurnAttachments = turnAttachments;
     const nextTranscript: TranscriptEntry[] = [
-      ...transcript,
+      ...prevTranscript,
       { role: 'student', text: displayText, attachments: turnBadges.length > 0 ? turnBadges : undefined }
     ];
     setTranscript(nextTranscript);
@@ -508,6 +511,7 @@ const OralExamView: React.FC<OralExamViewProps> = ({
 
     try {
       const { files: examFiles, fileUris: examUris } = buildPayloadFromItems(attachments);
+      // Pass PRIOR transcript (before this studentAnswer) so server never double-counts turnCount or duplicates studentAnswer!
       const res = await runOralExamTurn({
         action: 'turn',
         persona,
@@ -516,10 +520,13 @@ const OralExamView: React.FC<OralExamViewProps> = ({
         fileUris: examUris,
         turnFiles: turnFiles.length > 0 ? turnFiles : undefined,
         turnFileUris: turnFileUris.length > 0 ? turnFileUris : undefined,
-        transcript: nextTranscript.map(m => ({ role: m.role, text: m.text })),
+        transcript: prevTranscript.map(m => ({ role: m.role, text: m.text })),
         studentAnswer: cleaned,
         language: settings.language,
       });
+      if (readyTurns.length > 0) {
+        submittedTurnItemsRef.current = [...submittedTurnItemsRef.current, ...readyTurns].slice(-12);
+      }
       setTranscript(prev => [
         ...prev.slice(0, -1),
         { ...prev[prev.length - 1], quality: res.answerQuality },
@@ -529,6 +536,10 @@ const OralExamView: React.FC<OralExamViewProps> = ({
       if (res.suggestFinish) setSuggestFinish(true);
       speakProfessor(res.professorMessage);
     } catch (err: any) {
+      // Roll back optimistic bubble and restore user's text + attachments so nothing is ever lost!
+      setTranscript(prevTranscript);
+      setAnswerInput(cleaned);
+      setTurnAttachments(prevTurnAttachments);
       showToast(err?.message || 'Errore risposta professore', 'error');
     } finally {
       setLoading(false);
@@ -542,11 +553,14 @@ const OralExamView: React.FC<OralExamViewProps> = ({
     setFinishing(true);
     try {
       const { files: examFiles, fileUris: examUris } = buildPayloadFromItems(attachments);
+      const { files: allTurnFiles, fileUris: allTurnUris } = buildPayloadFromItems(submittedTurnItemsRef.current);
       const res = await finishOralExam({
         persona,
         topic: topic.trim() || 'Esame Orale',
         files: examFiles,
         fileUris: examUris,
+        turnFiles: allTurnFiles.length > 0 ? allTurnFiles : undefined,
+        turnFileUris: allTurnUris.length > 0 ? allTurnUris : undefined,
         transcript: transcript.map(m => ({ role: m.role, text: m.text })),
         language: settings.language,
       });
@@ -601,23 +615,29 @@ const OralExamView: React.FC<OralExamViewProps> = ({
     const cards = finalResult.gapFlashcards.map(fc => createFlashcard(generateId(), fc.front, fc.back, today));
     const linked = testId ? decks.find(d => d.testId === testId) : undefined;
     if (linked) {
+      const updatedLinked: FlashcardDeck = {
+        ...linked,
+        cards: [...linked.cards, ...cards],
+        updatedAt: Date.now(),
+      };
       addCardsToDeck(linked.id, cards);
       setSavedGaps(true);
       showToast(isIt ? `${cards.length} flashcard aggiunte a "${linked.title}"!` : `${cards.length} flashcards added to "${linked.title}"!`, 'success');
-      onOpenDeck?.(linked.id);
+      onOpenDeck?.(linked.id, updatedLinked);
     } else {
       const deckId = generateId();
-      addDeck({
+      const newDeck: FlashcardDeck = {
         id: deckId,
         title: `${topic.trim() || 'Orale AI'} · Lacune`,
         testId,
         cards,
         createdAt: Date.now(),
         updatedAt: Date.now(),
-      });
+      };
+      addDeck(newDeck);
       setSavedGaps(true);
       showToast(isIt ? `Mazzo creato con ${cards.length} flashcard sulle lacune!` : `Created deck with ${cards.length} gap flashcards!`, 'success');
-      onOpenDeck?.(deckId);
+      onOpenDeck?.(deckId, newDeck);
     }
   };
 
@@ -987,7 +1007,7 @@ const OralExamView: React.FC<OralExamViewProps> = ({
               </h3>
               <div className="flex flex-wrap gap-1.5">
                 {finalResult.missedTopics.map((tp, idx) => (
-                  <span key={idx} className="px-2.5 py-1 rounded-lg bg-rose-500/10 border border-rose-500/25 text-rose-300 text-xs">{tp}</span>
+                  <span key={idx} className="px-2.5 py-1 rounded-lg bg-rose-500/10 border border-rose-500/25 text-rose-700 dark:text-rose-300 text-xs">{tp}</span>
                 ))}
               </div>
             </div>
@@ -1046,9 +1066,9 @@ const OralExamView: React.FC<OralExamViewProps> = ({
 
       {/* Top Bar */}
       <div className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--border)] shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <button onClick={onClose} className="p-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text-main)]"><ArrowLeft size={16} /></button>
-          <div className="min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          <button onClick={onClose} className="p-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text-main)] shrink-0"><ArrowLeft size={16} /></button>
+          <div className="min-w-0 flex-1">
             <div className="text-sm font-bold text-[var(--text-main)] truncate">{topic || 'Esame Orale AI'}</div>
             <div className="text-[11px] font-mono text-[var(--text-muted)] truncate">
               {currentSubtopic} · {studentTurns} {isIt ? 'risposte' : 'turns'}
@@ -1173,12 +1193,31 @@ const OralExamView: React.FC<OralExamViewProps> = ({
                 : 'bg-[var(--bg-card)] border border-[var(--border)] text-[var(--text-main)] rounded-bl-sm'
             }`}>
               <div className="flex items-center justify-between gap-3 mb-1">
-                <span className="text-[10px] font-mono uppercase opacity-70">
-                  {msg.role === 'professor' ? (isIt ? 'Professore AI' : 'AI Professor') : (isIt ? 'Tu' : 'You')}
-                </span>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[10px] font-mono uppercase opacity-70">
+                    {msg.role === 'professor' ? (isIt ? 'Professore AI' : 'AI Professor') : (isIt ? 'Tu' : 'You')}
+                  </span>
+                  {msg.role === 'student' && msg.quality && msg.quality !== 'none' && (
+                    <span
+                      className={`text-[9px] font-mono uppercase font-bold px-1.5 py-0.2 rounded-full ${
+                        msg.quality === 'strong'
+                          ? 'bg-emerald-400/25 text-emerald-100'
+                          : msg.quality === 'partial'
+                            ? 'bg-amber-400/25 text-amber-100'
+                            : 'bg-rose-400/30 text-rose-100'
+                      }`}
+                    >
+                      {msg.quality === 'strong'
+                        ? (isIt ? '✓ Ottima' : '✓ Strong')
+                        : msg.quality === 'partial'
+                          ? (isIt ? '~ Parziale' : '~ Partial')
+                          : (isIt ? '! Da rivedere' : '! Weak')}
+                    </span>
+                  )}
+                </div>
                 {msg.role === 'professor' && (
                   <button
-                    onClick={() => speakProfessor(msg.text)}
+                    onClick={() => speakProfessor(msg.text, true)}
                     className="opacity-60 hover:opacity-100 text-violet-400"
                     title="Replay audio"
                   >

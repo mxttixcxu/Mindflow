@@ -5,6 +5,7 @@ import { useUI } from '../context/UIContext';
 import { dbService } from '../services/DatabaseService';
 import { getCloudConfig, saveCloudConfig, syncService, SUPABASE_SETUP_SQL } from '../services/SyncService';
 import { playTimerChime } from '../utils/soundConfig';
+import { sendAppNotification } from '../utils/notifications';
 import { ACCENT_LIST, ACCENT_PALETTES } from '../utils/themeConfig';
 import { idbClearAll } from '../utils/indexedDb';
 import { AppTheme, FontScale, FontFamilyPref, GradingScale } from '../types';
@@ -12,7 +13,7 @@ import {
   X, Moon, Sun, Monitor, Sparkles, BookOpen, Timer, Minus, Plus, Check, Database,
   ChevronRight, User as UserIcon, Upload, Bell, Trash2, HardDrive, Zap, Volume2,
   Palette, Cloud, RefreshCw, Copy, Smartphone, AlertTriangle, Type, FileJson,
-  GraduationCap, ShieldCheck
+  GraduationCap, ShieldCheck, Keyboard
 } from 'lucide-react';
 
 const SettingsModal = () => {
@@ -217,7 +218,7 @@ const SettingsModal = () => {
       if (result === 'granted') {
         updateSettings({ notifications: true });
         showToast(isIt ? 'Permesso notifiche concesso!' : 'Notification permission granted!', 'success');
-        new Notification('MindFlow', {
+        void sendAppNotification('MindFlow', {
           body: isIt ? 'Notifiche attive per Timer e Flashcard!' : 'Notifications active for Timer & Flashcards!',
           icon: '/icons/icon-192.png',
         });
@@ -315,13 +316,37 @@ const SettingsModal = () => {
   const storagePct = Math.min(100, (storageQuota.usedMB / Math.max(1, storageQuota.quotaMB)) * 100);
 
   return (
-    <div onClick={() => setIsSettingsOpen(false)} className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm animate-fade-in p-0 sm:p-4">
+    <div
+      onClick={() => setIsSettingsOpen(false)}
+      role="dialog"
+      aria-modal="true"
+      aria-label={t('settings.title')}
+      className="fixed inset-0 z-[130] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm animate-fade-in p-0 sm:p-4"
+    >
       <div onClick={(e) => e.stopPropagation()} className="bg-[var(--bg-card)] w-full max-w-lg rounded-t-3xl sm:rounded-3xl border-t sm:border border-[var(--border)] shadow-2xl overflow-hidden transition-colors duration-300 max-h-[90dvh] flex flex-col">
         <div className="flex items-center justify-between px-5 py-4 sm:p-6 border-b border-[var(--border)] shrink-0 bg-[var(--bg-main)]/50 backdrop-blur-md">
           <h2 className="text-lg sm:text-xl font-bold text-[var(--text-main)] tracking-wide">{t('settings.title')}</h2>
-          <button onClick={() => setIsSettingsOpen(false)} className="text-[var(--text-muted)] hover:text-[var(--text-main)] transition-colors bg-[var(--bg-input)] p-2 rounded-full">
-            <X size={20} />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setIsSettingsOpen(false);
+                window.dispatchEvent(new CustomEvent('mindflow-open-shortcuts'));
+              }}
+              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[var(--bg-input)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[11px] font-mono text-[var(--text-muted)] hover:text-[var(--text-main)] transition-colors"
+              title={isIt ? 'Scorciatoie da tastiera (?)' : 'Keyboard Shortcuts (?)'}
+            >
+              <Keyboard size={13} />
+              <span>?</span>
+            </button>
+            <button
+              onClick={() => setIsSettingsOpen(false)}
+              className="text-[var(--text-muted)] hover:text-[var(--text-main)] transition-colors bg-[var(--bg-input)] p-2 rounded-full"
+              aria-label={t('common.close')}
+            >
+              <X size={20} />
+            </button>
+          </div>
         </div>
 
         <div className="p-4 sm:p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] overflow-y-auto custom-scrollbar space-y-5 sm:space-y-6">
@@ -530,8 +555,12 @@ const SettingsModal = () => {
                   <Volume2 size={11} /> {t('settings.testSound')}
                 </button>
                 <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.timerChimeEnabled !== false}
+                  aria-label={isIt ? 'Suono campana Timer' : 'Timer Bell Chime'}
                   onClick={() => updateSettings({ timerChimeEnabled: !(settings.timerChimeEnabled !== false) })}
-                  className={`w-11 h-5.5 rounded-full transition-colors relative border ${settings.timerChimeEnabled !== false ? 'bg-emerald-500 border-emerald-600' : 'bg-[var(--bg-main)] border-[var(--border)]'}`}
+                  className={`w-11 h-5.5 rounded-full transition-colors relative border ${settings.timerChimeEnabled !== false ? 'bg-emerald-500 border-emerald-600' : 'bg-zinc-400/40 dark:bg-zinc-700/70 border-[var(--border)]'}`}
                 >
                   <div className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform duration-300 shadow-sm ${settings.timerChimeEnabled !== false ? 'translate-x-5' : 'translate-x-0'}`} />
                 </button>
@@ -552,8 +581,12 @@ const SettingsModal = () => {
                 )}
               </div>
               <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(settings.notifications && notifPerm === 'granted')}
+                aria-label={isIt ? 'Notifiche Push Browser' : 'Browser Push Alerts'}
                 onClick={handleTogglePushNotifications}
-                className={`w-11 h-5.5 rounded-full transition-colors relative border shrink-0 ${settings.notifications && notifPerm === 'granted' ? 'bg-emerald-500 border-emerald-600' : 'bg-[var(--bg-main)] border-[var(--border)]'}`}
+                className={`w-11 h-5.5 rounded-full transition-colors relative border shrink-0 ${settings.notifications && notifPerm === 'granted' ? 'bg-emerald-500 border-emerald-600' : 'bg-zinc-400/40 dark:bg-zinc-700/70 border-[var(--border)]'}`}
               >
                 <div className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform duration-300 shadow-sm ${settings.notifications && notifPerm === 'granted' ? 'translate-x-5' : 'translate-x-0'}`} />
               </button>
@@ -563,8 +596,12 @@ const SettingsModal = () => {
             <div className="flex items-center justify-between py-1 border-t border-[var(--border)]/60 pt-2.5">
               <span className="text-xs font-medium text-[var(--text-main)]">{isIt ? 'Promemoria giornaliero Flashcard scadute' : 'Daily Due Flashcards Reminder'}</span>
               <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(settings.dailyFlashcardReminder)}
+                aria-label={isIt ? 'Promemoria giornaliero Flashcard scadute' : 'Daily Due Flashcards Reminder'}
                 onClick={() => updateSettings({ dailyFlashcardReminder: !settings.dailyFlashcardReminder })}
-                className={`w-11 h-5.5 rounded-full transition-colors relative border shrink-0 ${settings.dailyFlashcardReminder ? 'bg-emerald-500 border-emerald-600' : 'bg-[var(--bg-main)] border-[var(--border)]'}`}
+                className={`w-11 h-5.5 rounded-full transition-colors relative border shrink-0 ${settings.dailyFlashcardReminder ? 'bg-emerald-500 border-emerald-600' : 'bg-zinc-400/40 dark:bg-zinc-700/70 border-[var(--border)]'}`}
               >
                 <div className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform duration-300 shadow-sm ${settings.dailyFlashcardReminder ? 'translate-x-5' : 'translate-x-0'}`} />
               </button>
@@ -635,8 +672,12 @@ const SettingsModal = () => {
                   <div key={opt.key} className="flex items-center justify-between gap-2">
                     <span className="text-xs text-[var(--text-main)]">{opt.label}</span>
                     <button
+                      type="button"
+                      role="switch"
+                      aria-checked={Boolean(settings[opt.key])}
+                      aria-label={opt.label}
                       onClick={() => updateSettings({ [opt.key]: !settings[opt.key] })}
-                      className={`w-10 h-5 rounded-full transition-colors relative border shrink-0 ${settings[opt.key] ? 'bg-violet-600 border-violet-500' : 'bg-[var(--bg-main)] border-[var(--border)]'}`}
+                      className={`w-10 h-5 rounded-full transition-colors relative border shrink-0 ${settings[opt.key] ? 'bg-violet-600 border-violet-500' : 'bg-zinc-400/40 dark:bg-zinc-700/70 border-[var(--border)]'}`}
                     >
                       <div className={`absolute top-0.5 left-0.5 w-3.5 h-3.5 rounded-full bg-white transition-transform ${settings[opt.key] ? 'translate-x-5' : 'translate-x-0'}`} />
                     </button>
@@ -783,8 +824,11 @@ const SettingsModal = () => {
                   <span className="text-xs font-medium text-[var(--text-main)]">{t('settings.enableSupabase')}</span>
                   <button
                     type="button"
+                    role="switch"
+                    aria-checked={sbEnabled}
+                    aria-label={t('settings.enableSupabase')}
                     onClick={() => setSbEnabled(!sbEnabled)}
-                    className={`w-10 h-5 rounded-full transition-colors relative border ${sbEnabled ? 'bg-emerald-500 border-emerald-600' : 'bg-[var(--bg-main)] border-[var(--border)]'}`}
+                    className={`w-10 h-5 rounded-full transition-colors relative border ${sbEnabled ? 'bg-emerald-500 border-emerald-600' : 'bg-zinc-400/40 dark:bg-zinc-700/70 border-[var(--border)]'}`}
                   >
                     <div className={`absolute top-0.5 left-0.5 w-3.5 h-3.5 rounded-full bg-white transition-transform ${sbEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
                   </button>

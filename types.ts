@@ -86,6 +86,7 @@ export interface ChatSession {
   title: string;
   createdAt: number;
   updatedAt: number;
+  clearedAt?: number; // Tombstone timestamp so cleared chats don't resurrect on sync merge
   lastInteractionId?: string; // Stateful Gemini Interactions API thread ID
   linkedVaultIds?: string[]; // Knowledge Vault PDFs pinned to this chat
 }
@@ -207,6 +208,7 @@ export interface Flashcard {
   occlusionMasks?: OcclusionMask[];
   // Detailed review log for true retention & metacognitive calibration
   reviewLog?: FlashcardReviewEntry[];
+  updatedAt?: number; // Content-edit timestamp for conflict-safe multi-device sync
 }
 
 export interface FlashcardDeck {
@@ -232,6 +234,7 @@ export interface VaultDocument {
   updatedAt: number;
   geminiFileUri?: string;
   geminiFileExpiresAt?: number;
+  cloudBlobPath?: string; // Cloud object storage path (Supabase Storage / server Vault store) for cross-device persistence
   textPreview?: string;
 }
 
@@ -263,7 +266,7 @@ export interface CalibrationEntry {
 }
 
 export interface SyncTombstone {
-  entity: 'task' | 'test' | 'project' | 'session' | 'deck' | 'chat_session' | 'vault_doc' | 'quiz_attempt';
+  entity: 'task' | 'test' | 'project' | 'session' | 'deck' | 'card' | 'chat_session' | 'vault_doc' | 'quiz_attempt';
   id: string;
   deletedAt: number;
 }

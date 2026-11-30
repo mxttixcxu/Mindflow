@@ -1,5 +1,6 @@
 import express from 'express';
-import type { Request, Response } from 'express';
+import type { Request, Response, NextFunction } from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -242,9 +243,11 @@ async function generateFastContent(
     const model = models[i];
     const config = { ...(params.config || {}) };
 
-    // Apply LOW thinking level on gemini-4-hydrogen for fast response latency
+    // Default to LOW thinking level on gemini-4-hydrogen for fast response latency unless caller explicitly requested a thinkingConfig
     if (model === PRIMARY_MODEL) {
-      config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+      if (!config.thinkingConfig) {
+        config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+      }
     } else {
       delete config.thinkingConfig;
     }
@@ -293,26 +296,240 @@ function mapApiError(err: any): { status: number; message: string } {
   return { status: status >= 400 && status < 600 ? status : 500, message: msg };
 }
 
+// --- SECURITY, AUTH (scrypt + HMAC HttpOnly Cookie), RATE LIMITING & CONCURRENCY ---
+
+const SESSION_COOKIE_NAME = 'mindflow_session';
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const SESSION_SECRET =
+  (process.env.MINDFLOW_SESSION_SECRET || '').trim() ||
+  crypto
+    .createHash('sha256')
+    .update(
+      `mindflow-session-v1:${process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.GEMINI_API_KEY || 'local-dev-secret'}`
+    )
+    .digest('hex');
+
+function hashPasswordScrypt(clientPasswordHash: string): string {
+  const salt = crypto.randomBytes(16);
+  const derived = crypto.scryptSync(clientPasswordHash, salt, 32);
+  return `scrypt$${salt.toString('hex')}$${derived.toString('hex')}`;
+}
+
+function verifyPasswordHash(storedHash: string, providedClientHash: string): boolean {
+  if (!storedHash || !providedClientHash) return false;
+  try {
+    if (storedHash.startsWith('scrypt$')) {
+      const parts = storedHash.split('$');
+      if (parts.length !== 3) return false;
+      const salt = Buffer.from(parts[1], 'hex');
+      const expected = Buffer.from(parts[2], 'hex');
+      const actual = crypto.scryptSync(providedClientHash, salt, expected.length);
+      return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+    }
+    // Legacy 64-char SHA-256 hex compatibility (constant-time compare)
+    const a = Buffer.from(storedHash, 'utf8');
+    const b = Buffer.from(providedClientHash, 'utf8');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
+}
+
+function createSessionToken(email: string): string {
+  const payload = Buffer.from(
+    JSON.stringify({ email: email.trim().toLowerCase(), exp: Date.now() + SESSION_TTL_MS }),
+    'utf8'
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function parseCookies(cookieHeader?: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!cookieHeader) return result;
+  for (const part of cookieHeader.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    const k = part.slice(0, eq).trim();
+    const v = part.slice(eq + 1).trim();
+    if (k) result[k] = decodeURIComponent(v);
+  }
+  return result;
+}
+
+function getSessionEmail(req: Request): string | null {
+  try {
+    const cookies = parseCookies(req.headers.cookie);
+    const token = cookies[SESSION_COOKIE_NAME];
+    if (!token) return null;
+    const dot = token.indexOf('.');
+    if (dot === -1) return null;
+    const payload = token.slice(0, dot);
+    const sig = token.slice(dot + 1);
+    const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+    const sigBuf = Buffer.from(sig, 'utf8');
+    const expBuf = Buffer.from(expectedSig, 'utf8');
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) return null;
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    if (!parsed?.email || typeof parsed.exp !== 'number' || parsed.exp <= Date.now()) return null;
+    return String(parsed.email).trim().toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function setSessionCookie(req: Request, res: Response, email: string) {
+  const token = createSessionToken(email);
+  const isHttps =
+    req.secure ||
+    String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https';
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'HttpOnly',
+    'SameSite=Lax',
+    'Path=/',
+    `Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`,
+    ...(isHttps ? ['Secure'] : []),
+  ];
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response) {
+  const isHttps =
+    req.secure ||
+    String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https';
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=`,
+    'HttpOnly',
+    'SameSite=Lax',
+    'Path=/',
+    'Max-Age=0',
+    ...(isHttps ? ['Secure'] : []),
+  ];
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+function isLoopbackRequest(req: Request): boolean {
+  const ip = String(req.ip || req.socket?.remoteAddress || '');
+  return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+}
+
+function createRateLimiter(options: { windowMs: number; max: number; label: string }) {
+  const buckets = new Map<string, number[]>();
+  const cleanupTimer = setInterval(() => {
+    const cutoff = Date.now() - options.windowMs;
+    for (const [k, list] of buckets.entries()) {
+      const kept = list.filter((ts) => ts > cutoff);
+      if (kept.length === 0) buckets.delete(k);
+      else buckets.set(k, kept);
+    }
+  }, Math.max(options.windowMs, 60_000));
+  cleanupTimer.unref?.();
+
+  return (req: Request, res: Response, next: NextFunction) => {
+    const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    const ip = forwarded || req.ip || req.socket?.remoteAddress || 'unknown';
+    const now = Date.now();
+    const cutoff = now - options.windowMs;
+    const list = (buckets.get(ip) || []).filter((ts) => ts > cutoff);
+    if (list.length >= options.max) {
+      res.setHeader('Retry-After', String(Math.ceil(options.windowMs / 1000)));
+      return res.status(429).json({
+        error: `Too many ${options.label} requests. Please wait a moment and try again.`,
+      });
+    }
+    list.push(now);
+    buckets.set(ip, list);
+    next();
+  };
+}
+
+// Heavy AI concurrency semaphore (protects Render 512 MB RAM from parallel OOM bursts)
+const MAX_CONCURRENT_HEAVY_AI = 4;
+const MAX_HEAVY_AI_QUEUE = 12;
+let activeHeavyAI = 0;
+const heavyAIWaiters: Array<() => void> = [];
+
+async function withHeavyAISlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (activeHeavyAI >= MAX_CONCURRENT_HEAVY_AI) {
+    if (heavyAIWaiters.length >= MAX_HEAVY_AI_QUEUE) {
+      const err: any = new Error('Server is busy processing AI requests. Please retry in a few seconds.');
+      err.status = 503;
+      throw err;
+    }
+    await new Promise<void>((resolve) => heavyAIWaiters.push(resolve));
+  }
+  activeHeavyAI++;
+  try {
+    return await fn();
+  } finally {
+    activeHeavyAI = Math.max(0, activeHeavyAI - 1);
+    const next = heavyAIWaiters.shift();
+    if (next) next();
+  }
+}
+
+function cleanupStaleTempFiles() {
+  try {
+    const tmpDir = os.tmpdir();
+    const prefixes = ['vault_', 'media_raw_', 'dictation_'];
+    const cutoff = Date.now() - 30 * 60 * 1000;
+    for (const name of fs.readdirSync(tmpDir)) {
+      if (!prefixes.some((p) => name.startsWith(p))) continue;
+      const fullPath = path.join(tmpDir, name);
+      try {
+        const stat = fs.statSync(fullPath);
+        if (stat.isFile() && stat.mtimeMs < cutoff) {
+          fs.unlinkSync(fullPath);
+        }
+      } catch {
+        // ignore individual file errors
+      }
+    }
+  } catch {
+    // ignore tmp cleanup errors
+  }
+}
+
 async function startServer() {
+  cleanupStaleTempFiles();
+
   const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '50mb' }));
 
-  // Lightweight gzip compression for JSON & static text assets (zero extra dependency)
-  app.use((req: Request, res: Response, next) => {
+  // Baseline security headers
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
+
+  // Async gzip compression for JSON responses (runs off the main event loop via libuv thread pool)
+  app.use((req: Request, res: Response, next: NextFunction) => {
     const accept = String(req.headers['accept-encoding'] || '');
-    if (!accept.includes('gzip') || req.path.endsWith('/stream')) {
+    if (!accept.includes('gzip') || req.path.endsWith('/stream') || req.path.startsWith('/api/vault/blobs/')) {
       return next();
     }
     const origJson = res.json.bind(res);
     res.json = ((body: any) => {
       try {
         const raw = Buffer.from(JSON.stringify(body), 'utf8');
-        if (raw.length >= 2048) {
-          const gz = zlib.gzipSync(raw);
-          res.setHeader('Content-Encoding', 'gzip');
-          res.setHeader('Content-Type', 'application/json; charset=utf-8');
-          res.setHeader('Vary', 'Accept-Encoding');
-          return res.send(gz);
+        if (raw.length >= 2048 && raw.length <= 16 * 1024 * 1024) {
+          zlib.gzip(raw, { level: zlib.constants.Z_BEST_SPEED }, (err, gz) => {
+            if (res.headersSent) return;
+            if (err) {
+              origJson(body);
+              return;
+            }
+            res.setHeader('Content-Encoding', 'gzip');
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.setHeader('Vary', 'Accept-Encoding');
+            res.end(gz);
+          });
+          return res;
         }
       } catch {
         // Fallback to standard res.json
@@ -322,7 +539,23 @@ async function startServer() {
     next();
   });
 
-  app.use('/api', (req: Request, res: Response, next) => {
+  const authRateLimiter = createRateLimiter({ windowMs: 60_000, max: 30, label: 'auth/sync' });
+  const aiRateLimiter = createRateLimiter({ windowMs: 60_000, max: 45, label: 'AI' });
+  const uploadRateLimiter = createRateLimiter({ windowMs: 60_000, max: 20, label: 'upload' });
+
+  const requireAuthenticatedSession = (req: Request, res: Response, next: NextFunction) => {
+    const email = getSessionEmail(req);
+    if (!email) {
+      return res.status(401).json({
+        error: 'Autenticazione richiesta per accedere ai servizi AI e Cloud Vault.',
+        code: 'AUTH_REQUIRED',
+      });
+    }
+    (req as any).mindflowUserEmail = email;
+    next();
+  };
+
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
     if (req.method === 'OPTIONS') {
       return res.sendStatus(204);
     }
@@ -332,6 +565,11 @@ async function startServer() {
     });
     next();
   });
+
+  // Protect all AI & Cloud Vault endpoints with real HttpOnly HMAC session cookie + rate limits
+  app.use('/api/gemini', requireAuthenticatedSession, aiRateLimiter);
+  app.use('/api/gemini/files', uploadRateLimiter);
+  app.use('/api/vault', requireAuthenticatedSession, uploadRateLimiter);
 
   // --- GEMINI API ROUTES ---
 
@@ -363,8 +601,16 @@ async function startServer() {
         ? existingTests.slice(0, 20).map((t: any) => ({ id: t.id, title: t.title, subject: t.subject, date: t.date }))
         : [];
 
+      const userScope = String((req as any).mindflowUserEmail || 'anon');
+      const ctxHash = !hasMedia
+        ? crypto
+            .createHash('sha1')
+            .update(JSON.stringify({ projCtx, testCtx }))
+            .digest('hex')
+            .slice(0, 16)
+        : '';
       const cacheKey = !hasMedia
-        ? `brainstorm:${todayStr}:${projCtx.length}:${testCtx.length}:${String(input).trim()}`
+        ? `brainstorm:${userScope}:${todayStr}:${ctxHash}:${String(input).trim()}`
         : '';
       const cached = cacheKey ? getCached(cacheKey) : null;
       if (cached) {
@@ -701,7 +947,7 @@ ${String(input || '').trim() || '(Analyze the attached image/document and extrac
     onProgress?: (ev: FlashcardProgressEvent) => void;
   }): Promise<{
     cards: FlashcardItem[];
-    meta: { sectionsCount: number; conceptsCount: number; depth: FlashcardCoverageDepth };
+    meta: { sectionsCount: number; conceptsCount: number; depth: FlashcardCoverageDepth; failedBatches?: number };
   }> {
     const {
       files = [],
@@ -916,6 +1162,7 @@ Return strictly valid JSON matching the schema with an ordered list of sections 
     // Keeping [...fileParts] first leverages Gemini 4 Hydrogen implicit context caching!
     const batchResults: FlashcardItem[][] = new Array(batches.length).fill(null).map(() => []);
     let completedBatches = 0;
+    let failedBatches = 0;
     let runningCardTotal = 0;
     let nextBatchIndex = 0;
 
@@ -979,6 +1226,7 @@ STRICT EXHAUSTIVENESS & QUALITY RULES:
           batchResults[idx] = parsedCards;
           runningCardTotal += parsedCards.length;
         } catch (batchErr) {
+          failedBatches++;
           console.error(`[Flashcards Stage 2 Error] Batch ${idx + 1}/${batches.length} ("${batch.title}") failed:`, batchErr);
           // If only 1 batch total, propagate the error to the user; otherwise continue collecting remaining sections
           if (batches.length === 1) {
@@ -1010,6 +1258,7 @@ STRICT EXHAUSTIVENESS & QUALITY RULES:
         sectionsCount: batches.length,
         conceptsCount: totalConcepts,
         depth,
+        failedBatches,
       },
     };
   }
@@ -1027,15 +1276,25 @@ STRICT EXHAUSTIVENESS & QUALITY RULES:
         existingFronts = [],
       } = req.body || {};
 
-      const { cards } = await runFlashcardsPipeline({
-        files,
-        fileUris,
-        language,
-        topicOrNotes,
-        coverageDepth,
-        cardStyle,
-        existingFronts,
-      });
+      const hasInput =
+        (Array.isArray(files) && files.length > 0) ||
+        (Array.isArray(fileUris) && fileUris.length > 0) ||
+        (typeof topicOrNotes === 'string' && topicOrNotes.trim().length > 0);
+      if (!hasInput) {
+        return res.status(400).json({ error: 'Provide at least one document or topic/notes.' });
+      }
+
+      const { cards } = await withHeavyAISlot(() =>
+        runFlashcardsPipeline({
+          files,
+          fileUris,
+          language,
+          topicOrNotes,
+          coverageDepth,
+          cardStyle,
+          existingFronts,
+        })
+      );
 
       res.json(cards);
     } catch (err: any) {
@@ -1046,6 +1305,24 @@ STRICT EXHAUSTIVENESS & QUALITY RULES:
 
   // 2b. Flashcards generation with live SSE progress (prevents proxy timeouts & cancels on disconnect)
   app.post('/api/gemini/flashcards/stream', async (req: Request, res: Response) => {
+    const {
+      files = [],
+      fileUris = [],
+      language = 'en',
+      topicOrNotes = '',
+      coverageDepth,
+      cardStyle,
+      existingFronts = [],
+    } = req.body || {};
+
+    const hasInput =
+      (Array.isArray(files) && files.length > 0) ||
+      (Array.isArray(fileUris) && fileUris.length > 0) ||
+      (typeof topicOrNotes === 'string' && topicOrNotes.trim().length > 0);
+    if (!hasInput) {
+      return res.status(400).json({ error: 'Provide at least one document or topic/notes.' });
+    }
+
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
@@ -1075,36 +1352,28 @@ STRICT EXHAUSTIVENESS & QUALITY RULES:
     }, 15000);
 
     try {
-      const {
-        files = [],
-        fileUris = [],
-        language = 'en',
-        topicOrNotes = '',
-        coverageDepth,
-        cardStyle,
-        existingFronts = [],
-      } = req.body || {};
-
-      const { cards, meta } = await runFlashcardsPipeline({
-        files,
-        fileUris,
-        language,
-        topicOrNotes,
-        coverageDepth,
-        cardStyle,
-        existingFronts,
-        isAborted: () => clientClosed || abortController.signal.aborted,
-        abortSignal: abortController.signal,
-        onProgress: (progress) => {
-          if (clientClosed || res.writableEnded) return;
-          try {
-            res.write(`data: ${JSON.stringify({ type: 'progress', ...progress })}\n\n`);
-          } catch {
-            clientClosed = true;
-            abortController.abort();
-          }
-        },
-      });
+      const { cards, meta } = await withHeavyAISlot(() =>
+        runFlashcardsPipeline({
+          files,
+          fileUris,
+          language,
+          topicOrNotes,
+          coverageDepth,
+          cardStyle,
+          existingFronts,
+          isAborted: () => clientClosed || abortController.signal.aborted,
+          abortSignal: abortController.signal,
+          onProgress: (progress) => {
+            if (clientClosed || res.writableEnded) return;
+            try {
+              res.write(`data: ${JSON.stringify({ type: 'progress', ...progress })}\n\n`);
+            } catch {
+              clientClosed = true;
+              abortController.abort();
+            }
+          },
+        })
+      );
 
       if (!clientClosed && !res.writableEnded) {
         res.write(`data: ${JSON.stringify({ type: 'done', cards, meta })}\n\n`);
@@ -1136,6 +1405,13 @@ STRICT EXHAUSTIVENESS & QUALITY RULES:
         examMode = 'standard', // 'standard' | 'clone_exam'
         difficulty = 'same', // 'easier' | 'same' | 'harder'
       } = req.body || {};
+      const hasInput =
+        (Array.isArray(files) && files.length > 0) ||
+        (Array.isArray(fileUris) && fileUris.length > 0) ||
+        (typeof topicOrNotes === 'string' && topicOrNotes.trim().length > 0);
+      if (!hasInput) {
+        return res.status(400).json({ error: 'Provide study material or a topic to generate a quiz.' });
+      }
       const lang = language === 'it' ? 'ITALIANO' : 'ENGLISH';
       const topicFocus = topicOrNotes?.trim()
         ? `\n--- SPECIFIC TOPIC / EXTRA INSTRUCTIONS PROVIDED BY STUDENT ---\n${topicOrNotes.trim()}\n`
@@ -1198,34 +1474,36 @@ CRITICAL RULES ON QUESTION COUNT & FULL CONCEPTUAL COVERAGE:
 
       const fileParts = buildMediaParts(files, fileUris, getFilePart);
 
-      const response = await generateFastContent({
-        contents: [{ role: 'user', parts: [...fileParts, { text: basePrompt }] }],
-        preferHighReasoning: true,
-        config: {
-          maxOutputTokens: 32768,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                id: { type: Type.INTEGER },
-                type: { type: Type.STRING },
-                section: { type: Type.STRING },
-                points: { type: Type.NUMBER },
-                question: { type: Type.STRING },
-                options: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
+      const response = await withHeavyAISlot(() =>
+        generateFastContent({
+          contents: [{ role: 'user', parts: [...fileParts, { text: basePrompt }] }],
+          preferHighReasoning: true,
+          config: {
+            maxOutputTokens: 32768,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  id: { type: Type.INTEGER },
+                  type: { type: Type.STRING },
+                  section: { type: Type.STRING },
+                  points: { type: Type.NUMBER },
+                  question: { type: Type.STRING },
+                  options: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
+                  isCoding: { type: Type.BOOLEAN },
+                  starterCode: { type: Type.STRING },
                 },
-                isCoding: { type: Type.BOOLEAN },
-                starterCode: { type: Type.STRING },
+                required: ['id', 'type', 'question'],
               },
-              required: ['id', 'type', 'question'],
             },
           },
-        },
-      });
+        })
+      );
 
       const result = parseJSON(response.text || '[]');
       res.json(Array.isArray(result) ? result : []);
@@ -1246,6 +1524,9 @@ CRITICAL RULES ON QUESTION COUNT & FULL CONCEPTUAL COVERAGE:
         language = 'en',
         examMode = 'standard',
       } = req.body || {};
+      if (!Array.isArray(questions) || questions.length === 0) {
+        return res.status(400).json({ error: 'Questions array is required for quiz evaluation.' });
+      }
       const lang = language === 'it' ? 'ITALIANO' : 'ENGLISH';
 
       const cloneGradingNote =
@@ -1563,31 +1844,46 @@ Rules for \`mindflow-actions\`:
       if (!att) continue;
       const uri = att.geminiFileUri || att.uri;
       const mime = att.mimeType || 'application/pdf';
+      const resolveMediaType = (m: string) =>
+        m.startsWith('image/') ? 'image' : m.startsWith('audio/') ? 'audio' : m.startsWith('video/') ? 'video' : 'document';
       if (uri) {
-        const mediaType = mime.startsWith('image/') ? 'image' : mime.startsWith('audio/') ? 'audio' : 'document';
-        interactionInput.push({ type: mediaType, uri, mime_type: mime });
+        interactionInput.push({ type: resolveMediaType(mime), uri, mime_type: mime });
       } else if (att.data || att.base64) {
         const b64 = att.data || att.base64;
         if (isTextBasedFile(mime)) {
           interactionInput.push({ type: 'text', text: `[FILE ${att.fileName || ''}]:\n${base64ToString(b64).substring(0, 30000)}` });
         } else {
-          const mediaType = mime.startsWith('image/') ? 'image' : mime.startsWith('audio/') ? 'audio' : 'document';
-          interactionInput.push({ type: mediaType, data: b64, mime_type: mime });
+          interactionInput.push({ type: resolveMediaType(mime), data: b64, mime_type: mime });
         }
       }
     }
+
+    const validPrevId =
+      typeof previousInteractionId === 'string' && previousInteractionId.trim()
+        ? previousInteractionId.trim()
+        : undefined;
 
     return {
       contents,
       systemInstruction,
       hasAttachments,
-      previousInteractionId: typeof previousInteractionId === 'string' && previousInteractionId.trim() ? previousInteractionId.trim() : undefined,
+      hasPriorHistory: optimizedHistory.length > 0,
+      previousInteractionId: validPrevId,
       interactionInput,
     };
   }
 
   // 5. Streaming Chat endpoint (Stateful Interactions API with graceful generateContentStream fallback)
   app.post('/api/gemini/chat/stream', async (req: Request, res: Response) => {
+    const reqBody = req.body || {};
+    const hasPromptOrFiles =
+      (typeof reqBody.message === 'string' && reqBody.message.trim().length > 0) ||
+      (Array.isArray(reqBody.currentAttachments) && reqBody.currentAttachments.length > 0) ||
+      (Array.isArray(reqBody.vaultFiles) && reqBody.vaultFiles.length > 0);
+    if (!hasPromptOrFiles) {
+      return res.status(400).json({ error: 'Message or attachment is required.' });
+    }
+
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
@@ -1615,24 +1911,36 @@ Rules for \`mindflow-actions\`:
     }, 15000);
 
     try {
-      const { contents, systemInstruction, hasAttachments, previousInteractionId, interactionInput } = buildChatRequest(req.body);
+      const { contents, systemInstruction, hasAttachments, hasPriorHistory, previousInteractionId, interactionInput } =
+        buildChatRequest(reqBody);
       const ai = getClient();
       const preferredModel = hasAttachments ? PRIMARY_MODEL : LITE_MODEL;
 
-      // Tier 1: Modern Stateful Gemini Interactions API (preserves full conversation & PDFs server-side via previous_interaction_id!)
-      if (interactionInput.length > 0 && typeof (ai as any).interactions?.create === 'function') {
+      // Tier 1: Modern Stateful Gemini Interactions API.
+      // CRITICAL: Only use Tier 1 when starting a fresh chat (no prior history) OR continuing an active `previousInteractionId`!
+      // If a reloaded chat has `history` without a `previousInteractionId`, fall directly to Tier 2 so conversation context is NEVER dropped.
+      const canUseInteractions =
+        interactionInput.length > 0 &&
+        typeof (ai as any).interactions?.create === 'function' &&
+        (Boolean(previousInteractionId) || !hasPriorHistory);
+
+      if (canUseInteractions) {
+        const { signal: interSignal, cleanup: cleanupInter } = combineAbortSignals(95_000, abortController.signal);
         try {
-          const interactionStream: any = await (ai as any).interactions.create({
-            model: preferredModel,
-            input: interactionInput,
-            system_instruction: systemInstruction,
-            ...(previousInteractionId ? { previous_interaction_id: previousInteractionId } : {}),
-            stream: true,
-          });
+          const interactionStream: any = await (ai as any).interactions.create(
+            {
+              model: preferredModel,
+              input: interactionInput,
+              system_instruction: systemInstruction,
+              ...(previousInteractionId ? { previous_interaction_id: previousInteractionId } : {}),
+              stream: true,
+            },
+            { signal: interSignal }
+          );
 
           let newInteractionId: string | undefined;
           for await (const event of interactionStream) {
-            if (clientClosed) break;
+            if (clientClosed || interSignal.aborted) break;
             if (event?.event_type === 'interaction.created' && event?.interaction?.id) {
               newInteractionId = event.interaction.id;
             } else if (event?.event_type === 'interaction.completed' && event?.interaction?.id) {
@@ -1649,8 +1957,10 @@ Rules for \`mindflow-actions\`:
             return;
           }
         } catch (interErr: any) {
-          if (streamedAny) throw interErr;
+          if (streamedAny || clientClosed) throw interErr;
           console.warn('[Chat Stream] Interactions API fallback to generateContentStream:', interErr?.message || interErr);
+        } finally {
+          cleanupInter();
         }
       }
 
@@ -1770,6 +2080,22 @@ Rules for \`mindflow-actions\`:
         tracks[0];
 
       if (!pickTrack?.baseUrl) return null;
+
+      // SSRF guard: strictly allow HTTPS caption URLs on youtube.com or googlevideo.com
+      try {
+        const capUrl = new URL(String(pickTrack.baseUrl));
+        const host = capUrl.hostname.toLowerCase();
+        const allowedHost =
+          host === 'youtube.com' ||
+          host.endsWith('.youtube.com') ||
+          host === 'googlevideo.com' ||
+          host.endsWith('.googlevideo.com');
+        if (capUrl.protocol !== 'https:' || !allowedHost) {
+          return null;
+        }
+      } catch {
+        return null;
+      }
 
       const subRes = await fetch(pickTrack.baseUrl, { signal: AbortSignal.timeout(6000) });
       if (!subRes.ok) return null;
@@ -1893,18 +2219,15 @@ Respond in English using clean Markdown with these sections:
 3. **Key Study Takeaways** (definitions, formulas, or essential concepts)
 4. **3 Active Recall Questions** to test comprehension of the video.`;
 
-      // Tier 1 (FASTEST, ~3-5s): Server-side YouTube transcript + fast Gemini model (with safe fallback to Tier 2!)
+      // Tier 1 (FASTEST, ~3-5s): Server-side YouTube transcript + fast Gemini model (with real AbortSignal timeout!)
       try {
         const subData = await fetchYoutubeTranscriptServer(videoId, language);
         if (subData && subData.transcript.length > 40) {
           const transcriptPrompt = `${prompt}\n\n${subData.title ? `Video Title: ${subData.title}\n` : ''}[TRANSCRIPT START]\n${subData.transcript.slice(0, 45000)}\n[TRANSCRIPT END]`;
-          const response = await withTimeout(
-            generateFastContent({
-              contents: [{ role: 'user', parts: [{ text: transcriptPrompt }] }],
-            }),
-            25000,
-            'YouTube transcript analysis'
-          );
+          const response = await generateFastContent({
+            contents: [{ role: 'user', parts: [{ text: transcriptPrompt }] }],
+            timeoutMs: 25_000,
+          });
           if (response?.text?.trim()) {
             const payload = { text: response.text.trim(), videoId, title: subData.title, method: 'transcript' };
             setCached(cacheKey, payload, 600000);
@@ -1915,23 +2238,20 @@ Respond in English using clean Markdown with these sections:
         console.warn('[YouTube] Tier 1 transcript analysis failed, falling through to Tier 2:', tier1Err?.message || tier1Err);
       }
 
-      // Tier 2 (Fallback for videos without captions): Gemini generateContent with fileData.fileUri + 35s timeout
+      // Tier 2 (Fallback for videos without captions): Gemini generateContent with fileData.fileUri + 35s AbortSignal timeout
       try {
-        const response = await withTimeout(
-          generateFastContent({
-            contents: [
-              {
-                role: 'user',
-                parts: [
-                  { fileData: { fileUri: canonicalUrl, mimeType: 'video/*' } },
-                  { text: prompt },
-                ],
-              },
-            ],
-          }),
-          35000,
-          'Gemini video analysis'
-        );
+        const response = await generateFastContent({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { fileData: { fileUri: canonicalUrl, mimeType: 'video/*' } },
+                { text: prompt },
+              ],
+            },
+          ],
+          timeoutMs: 35_000,
+        });
         if (response?.text?.trim()) {
           const payload = { text: response.text.trim(), videoId, method: 'filedata-video' };
           setCached(cacheKey, payload, 600000);
@@ -1952,33 +2272,56 @@ Respond in English using clean Markdown with these sections:
     }
   });
 
-  // 7. Health check, Multi-device Sync (Local Server + optional Supabase) & explicit JSON 404
+  // 7. Health check, Real Auth, Incremental Multi-device Sync (Local Server + Supabase) & Cloud Vault Blob Storage
   const SYNC_DATA_DIR = path.join(__dirname, 'data');
   const SYNC_FILE_PATH = path.join(SYNC_DATA_DIR, 'mindflow-sync.json');
+  const VAULT_BLOBS_DIR = path.join(SYNC_DATA_DIR, 'vault-blobs');
 
   const serverSupabaseUrl = (process.env.SUPABASE_URL || '').trim().replace(/\/$/, '');
   const serverSupabaseKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
   const useServerSupabase = Boolean(serverSupabaseUrl && serverSupabaseKey);
+  const VAULT_BUCKET_NAME = 'mindflow-vault';
+
+  // Per-account async mutex to prevent concurrent push/delta read-modify-write races
+  const syncLocks = new Map<string, Promise<unknown>>();
+  async function withSyncLock<T>(email: string, fn: () => Promise<T>): Promise<T> {
+    const key = email.trim().toLowerCase();
+    const prev = syncLocks.get(key) || Promise.resolve();
+    const run = prev.then(fn, fn);
+    const tail = run.then(() => undefined, () => undefined);
+    syncLocks.set(key, tail);
+    try {
+      return await run;
+    } finally {
+      if (syncLocks.get(key) === tail) {
+        syncLocks.delete(key);
+      }
+    }
+  }
 
   const readLocalSyncStore = (): Record<string, any> => {
     try {
       if (fs.existsSync(SYNC_FILE_PATH)) {
         return JSON.parse(fs.readFileSync(SYNC_FILE_PATH, 'utf8')) || {};
       }
-    } catch {
-      // ignore corrupted file
+    } catch (e) {
+      console.error('[Sync] Failed reading local sync store:', e);
     }
     return {};
   };
 
+  // Atomic temp-file + rename write (never leaves a half-written JSON file on crash/OOM)
   const writeLocalSyncStore = (store: Record<string, any>) => {
+    if (!fs.existsSync(SYNC_DATA_DIR)) {
+      fs.mkdirSync(SYNC_DATA_DIR, { recursive: true });
+    }
+    const tmpPath = `${SYNC_FILE_PATH}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp`;
     try {
-      if (!fs.existsSync(SYNC_DATA_DIR)) {
-        fs.mkdirSync(SYNC_DATA_DIR, { recursive: true });
-      }
-      fs.writeFileSync(SYNC_FILE_PATH, JSON.stringify(store, null, 2), 'utf8');
+      fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2), 'utf8');
+      fs.renameSync(tmpPath, SYNC_FILE_PATH);
     } catch (e) {
-      console.error('[Sync] Failed writing local sync store:', e);
+      try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+      throw e;
     }
   };
 
@@ -1990,32 +2333,80 @@ Respond in English using clean Markdown with these sections:
     return headers;
   };
 
+  const sanitizeBundleForStorage = (bundle: any, serverTs: number) => {
+    const safeUser = bundle?.user ? { ...bundle.user, password: '' } : bundle?.user;
+    return {
+      ...bundle,
+      user: safeUser,
+      updatedAt: serverTs,
+    };
+  };
+
+  // Lightweight metadata read (select=email,password_hash,updated_at ONLY -> ~150 bytes instead of full JSONB egress!)
+  const getSyncedMeta = async (email: string): Promise<{ passwordHash: string; updatedAt: number } | null> => {
+    const key = email.trim().toLowerCase();
+    if (useServerSupabase) {
+      const resp = await fetch(
+        `${serverSupabaseUrl}/rest/v1/mindflow_sync?email=eq.${encodeURIComponent(key)}&select=email,password_hash,updated_at`,
+        {
+          headers: buildServerSupabaseHeaders(),
+          signal: AbortSignal.timeout(12_000),
+        }
+      );
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => '');
+        const err: any = new Error(`Cloud sync temporarily unavailable (Supabase HTTP ${resp.status})`);
+        err.status = 503;
+        console.error('[Sync] Supabase meta read error:', resp.status, errText.slice(0, 160));
+        throw err;
+      }
+      const rows: any = await resp.json();
+      if (Array.isArray(rows) && rows.length > 0) {
+        return {
+          passwordHash: rows[0].password_hash,
+          updatedAt: Number(rows[0].updated_at || 0),
+        };
+      }
+      return null;
+    }
+    const store = readLocalSyncStore();
+    const rec = store[key];
+    if (!rec) return null;
+    return {
+      passwordHash: rec.passwordHash,
+      updatedAt: Number(rec.bundle?.updatedAt || 0),
+    };
+  };
+
+  // Full record read — NEVER silently falls back to local file when Supabase is enabled and fails!
   const getSyncedRecord = async (email: string): Promise<{ passwordHash: string; bundle: any } | null> => {
     const key = email.trim().toLowerCase();
     if (useServerSupabase) {
-      try {
-        const resp = await fetch(
-          `${serverSupabaseUrl}/rest/v1/mindflow_sync?email=eq.${encodeURIComponent(key)}&select=email,password_hash,payload,updated_at`,
-          {
-            headers: buildServerSupabaseHeaders(),
-          }
-        );
-        if (resp.ok) {
-          const rows: any = await resp.json();
-          if (Array.isArray(rows) && rows.length > 0) {
-            return { passwordHash: rows[0].password_hash, bundle: rows[0].payload };
-          }
-          return null;
+      const resp = await fetch(
+        `${serverSupabaseUrl}/rest/v1/mindflow_sync?email=eq.${encodeURIComponent(key)}&select=email,password_hash,payload,updated_at`,
+        {
+          headers: buildServerSupabaseHeaders(),
+          signal: AbortSignal.timeout(20_000),
         }
-      } catch (e) {
-        console.warn('[Sync] Supabase read failed, falling back to local file:', e);
+      );
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => '');
+        const err: any = new Error(`Cloud sync temporarily unavailable (Supabase HTTP ${resp.status})`);
+        err.status = 503;
+        console.error('[Sync] Supabase read error:', resp.status, errText.slice(0, 160));
+        throw err;
       }
+      const rows: any = await resp.json();
+      if (Array.isArray(rows) && rows.length > 0) {
+        return { passwordHash: rows[0].password_hash, bundle: rows[0].payload };
+      }
+      return null;
     }
     const store = readLocalSyncStore();
     return store[key] || null;
   };
 
-  const setSyncedRecord = async (email: string, passwordHash: string, bundle: any): Promise<{ ok: boolean; error?: string }> => {
+  const setSyncedRecord = async (email: string, storedPasswordHash: string, bundle: any): Promise<{ ok: boolean; error?: string }> => {
     const key = email.trim().toLowerCase();
     if (useServerSupabase) {
       try {
@@ -2027,10 +2418,11 @@ Respond in English using clean Markdown with these sections:
           }),
           body: JSON.stringify({
             email: key,
-            password_hash: passwordHash,
+            password_hash: storedPasswordHash,
             payload: bundle,
             updated_at: bundle.updatedAt || Date.now(),
           }),
+          signal: AbortSignal.timeout(20_000),
         });
         if (resp.ok) return { ok: true };
         const errText = await resp.text().catch(() => '');
@@ -2041,10 +2433,138 @@ Respond in English using clean Markdown with these sections:
         return { ok: false, error: e?.message || 'Supabase network error' };
       }
     }
-    const store = readLocalSyncStore();
-    store[key] = { passwordHash, bundle };
-    writeLocalSyncStore(store);
-    return { ok: true };
+    try {
+      const store = readLocalSyncStore();
+      store[key] = { passwordHash: storedPasswordHash, bundle };
+      writeLocalSyncStore(store);
+      return { ok: true };
+    } catch (e: any) {
+      console.error('[Sync] Local store write failed:', e?.message || e);
+      return { ok: false, error: e?.message || 'Local sync write failed' };
+    }
+  };
+
+  // Server-side incremental delta extraction & merge (mirrors SyncService.ts)
+  const extractServerBundleDelta = (bundle: any, sinceUpdatedAt: number) => {
+    const isNewer = (item: any) => {
+      const ts = Number(item?.updatedAt ?? item?.timestamp ?? item?.ts ?? item?.createdAt ?? 0);
+      return ts === 0 || ts > sinceUpdatedAt;
+    };
+    const pick = (arr?: any[]) => {
+      const filtered = (arr || []).filter(isNewer);
+      return filtered.length > 0 ? filtered : undefined;
+    };
+    const tombstones = (bundle.tombstones || []).filter((t: any) => Number(t?.deletedAt || 0) > sinceUpdatedAt);
+    return {
+      sinceUpdatedAt,
+      updatedAt: Number(bundle.updatedAt || Date.now()),
+      user: bundle.user,
+      settings: bundle.settings,
+      ...(pick(bundle.tasks) ? { tasks: pick(bundle.tasks) } : {}),
+      ...(pick(bundle.tests) ? { tests: pick(bundle.tests) } : {}),
+      ...(pick(bundle.projects) ? { projects: pick(bundle.projects) } : {}),
+      ...(pick(bundle.sessions) ? { sessions: pick(bundle.sessions) } : {}),
+      ...(pick(bundle.flashcard_decks) ? { flashcard_decks: pick(bundle.flashcard_decks) } : {}),
+      ...(pick(bundle.chat_sessions) ? { chat_sessions: pick(bundle.chat_sessions) } : {}),
+      ...(pick(bundle.chat_history) ? { chat_history: pick(bundle.chat_history) } : {}),
+      ...(pick(bundle.vault_documents) ? { vault_documents: pick(bundle.vault_documents) } : {}),
+      ...(pick(bundle.quiz_attempts) ? { quiz_attempts: pick(bundle.quiz_attempts) } : {}),
+      ...(pick(bundle.calibration_log) ? { calibration_log: pick(bundle.calibration_log) } : {}),
+      ...(tombstones.length > 0 ? { tombstones } : {}),
+    };
+  };
+
+  const applyDeltaToServerBundle = (base: any, delta: any, serverTs: number) => {
+    const tombMap = new Map<string, any>();
+    for (const t of [...(base.tombstones || []), ...(delta.tombstones || [])]) {
+      if (!t?.entity || !t?.id) continue;
+      const key = `${t.entity}:${t.id}`;
+      const prev = tombMap.get(key);
+      if (!prev || Number(t.deletedAt || 0) > Number(prev.deletedAt || 0)) tombMap.set(key, t);
+    }
+    const cutoff = Date.now() - 90 * 24 * 60 * 60 * 1000;
+    const tombstones = Array.from(tombMap.values()).filter((t) => Number(t.deletedAt || 0) >= cutoff);
+    const deadAt = (entity: string, id: string) => Number(tombMap.get(`${entity}:${id}`)?.deletedAt || 0);
+
+    const mergeList = (existing: any[] = [], incoming: any[] | undefined, entity: string, tsKey: string) => {
+      const map = new Map<string, any>();
+      for (const item of existing) {
+        if (!item?.id) continue;
+        const ts = Number(item[tsKey] ?? item.updatedAt ?? item.createdAt ?? 0);
+        if (deadAt(entity, item.id) > ts) continue;
+        map.set(item.id, item);
+      }
+      for (const item of incoming || []) {
+        if (!item?.id) continue;
+        const ts = Number(item[tsKey] ?? item.updatedAt ?? item.createdAt ?? 0);
+        if (deadAt(entity, item.id) > ts) continue;
+        const prev = map.get(item.id);
+        const prevTs = Number(prev?.[tsKey] ?? prev?.updatedAt ?? prev?.createdAt ?? 0);
+        if (!prev || ts >= prevTs) map.set(item.id, item);
+      }
+      return Array.from(map.values());
+    };
+
+    const mergeDecks = (existing: any[] = [], incoming: any[] | undefined) => {
+      const merged = mergeList(existing, incoming, 'deck', 'updatedAt');
+      return merged.map((d) => ({
+        ...d,
+        cards: (d.cards || []).filter((c: any) => {
+          const cardDel = Math.max(deadAt('card', `${d.id}:${c.id}`), deadAt('card', c.id));
+          const cardTs = Math.max(Number(c.updatedAt || 0), Number(c.lastReviewedAt || 0));
+          return !(cardDel > 0 && cardDel >= cardTs);
+        }),
+      }));
+    };
+
+    const chatSessions = mergeList(base.chat_sessions, delta.chat_sessions, 'chat_session', 'updatedAt');
+    const clearedMap = new Map<string, number>();
+    for (const s of chatSessions) {
+      if (s?.id && Number(s.clearedAt || 0) > 0) clearedMap.set(s.id, Number(s.clearedAt));
+    }
+    const aliveChatIds = new Set(chatSessions.map((s) => s.id));
+    const msgMap = new Map<string, any>();
+    for (const m of [...(base.chat_history || []), ...(delta.chat_history || [])]) {
+      const sid = m?.session_id;
+      if (sid && !aliveChatIds.has(sid)) continue;
+      const clearedAt = sid ? clearedMap.get(sid) || 0 : 0;
+      if (clearedAt > 0 && Number(m?.timestamp || 0) <= clearedAt) continue;
+      const key = m?.id || `${sid || ''}:${m?.timestamp || 0}:${m?.role || ''}`;
+      msgMap.set(key, m);
+    }
+    const chatHistory = Array.from(msgMap.values()).sort((a, b) => Number(a.timestamp || 0) - Number(b.timestamp || 0));
+
+    const quizAttempts = mergeList(base.quiz_attempts, delta.quiz_attempts, 'quiz_attempt', 'createdAt')
+      .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+      .slice(0, 100);
+
+    const calMap = new Map<string, any>();
+    for (const c of [...(base.calibration_log || []), ...(delta.calibration_log || [])]) {
+      if (c?.id) calMap.set(c.id, c);
+    }
+    const calibrationLog = Array.from(calMap.values())
+      .sort((a, b) => Number(a.ts || 0) - Number(b.ts || 0))
+      .slice(-500);
+
+    return sanitizeBundleForStorage(
+      {
+        ...base,
+        user: delta.user ? { ...base.user, ...delta.user, password: '' } : base.user,
+        settings: delta.settings ? { ...(base.settings || {}), ...delta.settings } : base.settings,
+        tasks: mergeList(base.tasks, delta.tasks, 'task', 'updatedAt'),
+        tests: mergeList(base.tests, delta.tests, 'test', 'updatedAt'),
+        projects: mergeList(base.projects, delta.projects, 'project', 'updatedAt'),
+        sessions: mergeList(base.sessions, delta.sessions, 'session', 'updatedAt'),
+        flashcard_decks: mergeDecks(base.flashcard_decks, delta.flashcard_decks),
+        chat_sessions: chatSessions,
+        chat_history: chatHistory,
+        vault_documents: mergeList(base.vault_documents, delta.vault_documents, 'vault_doc', 'updatedAt'),
+        quiz_attempts: quizAttempts,
+        calibration_log: calibrationLog,
+        tombstones,
+      },
+      serverTs
+    );
   };
 
   const getLanUrls = (): string[] => {
@@ -2060,103 +2580,393 @@ Respond in English using clean Markdown with these sections:
     return Array.from(new Set(urls));
   };
 
-  app.get('/api/sync/status', async (_req: Request, res: Response) => {
+  app.post('/api/auth/logout', authRateLimiter, (req: Request, res: Response) => {
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/sync/status', async (req: Request, res: Response) => {
+    const showPrivateMeta = Boolean(getSessionEmail(req)) || isLoopbackRequest(req);
     let syncedAccounts = 0;
-    if (useServerSupabase) {
-      try {
-        const resp = await fetch(`${serverSupabaseUrl}/rest/v1/mindflow_sync?select=email`, {
-          headers: buildServerSupabaseHeaders(),
-        });
-        if (resp.ok) {
-          const rows: any = await resp.json();
-          syncedAccounts = Array.isArray(rows) ? rows.length : 0;
+    if (showPrivateMeta) {
+      if (useServerSupabase) {
+        try {
+          const resp = await fetch(`${serverSupabaseUrl}/rest/v1/mindflow_sync?select=email`, {
+            headers: buildServerSupabaseHeaders(),
+            signal: AbortSignal.timeout(8000),
+          });
+          if (resp.ok) {
+            const rows: any = await resp.json();
+            syncedAccounts = Array.isArray(rows) ? rows.length : 0;
+          }
+        } catch {
+          // fallback 0
         }
-      } catch {
-        // fallback 0
+      } else {
+        const store = readLocalSyncStore();
+        syncedAccounts = Object.keys(store).length;
       }
-    } else {
-      const store = readLocalSyncStore();
-      syncedAccounts = Object.keys(store).length;
     }
     res.json({
       ok: true,
       backend: useServerSupabase ? 'supabase' : 'local-server',
-      lanUrls: getLanUrls(),
-      syncedAccounts,
+      lanUrls: showPrivateMeta ? getLanUrls() : [],
+      syncedAccounts: showPrivateMeta ? syncedAccounts : undefined,
     });
   });
 
-  app.post('/api/sync/auth', async (req: Request, res: Response) => {
+  app.post('/api/sync/auth', authRateLimiter, async (req: Request, res: Response) => {
     try {
-      const { email, passwordHash, rawPassword, sinceUpdatedAt } = req.body || {};
-      if (!email || !passwordHash) {
+      const { email, passwordHash, sinceUpdatedAt, wantDelta } = req.body || {};
+      if (!email || typeof email !== 'string' || !passwordHash || typeof passwordHash !== 'string') {
         return res.status(400).json({ error: 'Email and passwordHash required.' });
       }
-      const existing = await getSyncedRecord(email);
+      const cleanEmail = email.trim().toLowerCase();
+
+      // Step 1: Lightweight metadata check (saves ~99% Supabase egress on unchanged polls!)
+      const meta = await getSyncedMeta(cleanEmail);
+      if (!meta) {
+        return res.json({ found: false, authorized: false });
+      }
+      if (!verifyPasswordHash(meta.passwordHash, passwordHash)) {
+        return res.status(401).json({ found: true, authorized: false, error: 'Incorrect password.' });
+      }
+
+      // Establish real HttpOnly HMAC session cookie
+      setSessionCookie(req, res, cleanEmail);
+
+      if (typeof sinceUpdatedAt === 'number' && sinceUpdatedAt > 0 && meta.updatedAt <= sinceUpdatedAt) {
+        return res.json({ found: true, authorized: true, unchanged: true, updatedAt: meta.updatedAt });
+      }
+
+      // Step 2: Fetch full bundle only when changes actually exist
+      const existing = await getSyncedRecord(cleanEmail);
       if (!existing) {
         return res.json({ found: false, authorized: false });
       }
-      const matches =
-        existing.passwordHash === passwordHash ||
-        (rawPassword && existing.bundle?.user?.password === rawPassword);
-      if (!matches) {
-        return res.status(401).json({ found: true, authorized: false, error: 'Incorrect password.' });
+      const remoteUpdatedAt = Number(existing.bundle?.updatedAt || meta.updatedAt || 0);
+
+      // Transparently upgrade legacy SHA-256 server hash to salted scrypt on login
+      if (!existing.passwordHash.startsWith('scrypt$')) {
+        const upgradedHash = hashPasswordScrypt(passwordHash);
+        const sanitized = sanitizeBundleForStorage(existing.bundle, remoteUpdatedAt);
+        void setSyncedRecord(cleanEmail, upgradedHash, sanitized);
       }
-      const remoteUpdatedAt = Number(existing.bundle?.updatedAt || 0);
+
       if (typeof sinceUpdatedAt === 'number' && sinceUpdatedAt > 0 && remoteUpdatedAt <= sinceUpdatedAt) {
         return res.json({ found: true, authorized: true, unchanged: true, updatedAt: remoteUpdatedAt });
       }
-      return res.json({ found: true, authorized: true, unchanged: false, updatedAt: remoteUpdatedAt, bundle: existing.bundle });
+
+      if (wantDelta && typeof sinceUpdatedAt === 'number' && sinceUpdatedAt > 0) {
+        const delta = extractServerBundleDelta(existing.bundle, sinceUpdatedAt);
+        return res.json({ found: true, authorized: true, unchanged: false, updatedAt: remoteUpdatedAt, delta });
+      }
+
+      return res.json({
+        found: true,
+        authorized: true,
+        unchanged: false,
+        updatedAt: remoteUpdatedAt,
+        bundle: sanitizeBundleForStorage(existing.bundle, remoteUpdatedAt),
+      });
     } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Sync auth failed.' });
+      const status = typeof err?.status === 'number' ? err.status : 500;
+      res.status(status).json({ error: err?.message || 'Sync auth failed.' });
     }
   });
 
-  app.post('/api/sync/push', async (req: Request, res: Response) => {
+  app.post('/api/sync/push', authRateLimiter, async (req: Request, res: Response) => {
     try {
       const { email, passwordHash, bundle, baseServerUpdatedAt } = req.body || {};
-      if (!email || !passwordHash || !bundle) {
+      if (!email || typeof email !== 'string' || !passwordHash || typeof passwordHash !== 'string' || !bundle) {
         return res.status(400).json({ error: 'Invalid sync payload.' });
       }
-      const existing = await getSyncedRecord(email);
-      if (existing && existing.passwordHash && existing.passwordHash !== passwordHash) {
-        const rawPass = bundle?.user?.password;
-        const legacyMatch = rawPass && existing.bundle?.user?.password === rawPass;
-        if (!legacyMatch) {
-          return res.status(401).json({ error: 'Unauthorized sync update.' });
+      const cleanEmail = email.trim().toLowerCase();
+
+      const result = await withSyncLock(cleanEmail, async () => {
+        const existing = await getSyncedRecord(cleanEmail);
+        if (existing && existing.passwordHash) {
+          if (!verifyPasswordHash(existing.passwordHash, passwordHash)) {
+            return { status: 401, body: { error: 'Unauthorized sync update.' } };
+          }
+        }
+
+        // Strict optimistic concurrency guard (zero 1s overwrite window)
+        const remoteUpdatedAt = Number(existing?.bundle?.updatedAt || 0);
+        if (
+          existing &&
+          typeof baseServerUpdatedAt === 'number' &&
+          baseServerUpdatedAt > 0 &&
+          remoteUpdatedAt > baseServerUpdatedAt
+        ) {
+          return {
+            status: 409,
+            body: {
+              conflict: true,
+              backend: useServerSupabase ? 'supabase' : 'local-server',
+              updatedAt: remoteUpdatedAt,
+              bundle: sanitizeBundleForStorage(existing.bundle, remoteUpdatedAt),
+            },
+          };
+        }
+
+        // Server-side monotonic timestamp + salted scrypt password storage + stripped plaintext password
+        const serverTs = Math.max(Date.now(), remoteUpdatedAt + 1, Number(bundle.updatedAt || 0));
+        const stampedBundle = sanitizeBundleForStorage(bundle, serverTs);
+        const storedHash =
+          existing?.passwordHash?.startsWith('scrypt$') ? existing.passwordHash : hashPasswordScrypt(passwordHash);
+        const writeResult = await setSyncedRecord(cleanEmail, storedHash, stampedBundle);
+        if (!writeResult.ok) {
+          return {
+            status: 502,
+            body: {
+              ok: false,
+              backend: useServerSupabase ? 'supabase' : 'local-server',
+              error: writeResult.error || 'Cloud sync write failed.',
+            },
+          };
+        }
+        return {
+          status: 200,
+          setCookie: true,
+          body: { ok: true, backend: useServerSupabase ? 'supabase' : 'local-server', updatedAt: serverTs },
+        };
+      });
+
+      if ((result as any).setCookie) {
+        setSessionCookie(req, res, cleanEmail);
+      }
+      res.status(result.status).json(result.body);
+    } catch (err: any) {
+      const status = typeof err?.status === 'number' ? err.status : 500;
+      res.status(status).json({ error: err?.message || 'Sync push failed.' });
+    }
+  });
+
+  app.post('/api/sync/delta', authRateLimiter, async (req: Request, res: Response) => {
+    try {
+      const { email, passwordHash, delta, baseServerUpdatedAt } = req.body || {};
+      if (!email || typeof email !== 'string' || !passwordHash || typeof passwordHash !== 'string' || !delta) {
+        return res.status(400).json({ error: 'Invalid sync delta payload.' });
+      }
+      const cleanEmail = email.trim().toLowerCase();
+
+      const result = await withSyncLock(cleanEmail, async () => {
+        const existing = await getSyncedRecord(cleanEmail);
+        if (!existing) {
+          return { status: 404, body: { error: 'Account not initialized on sync server; send full push.' } };
+        }
+        if (!verifyPasswordHash(existing.passwordHash, passwordHash)) {
+          return { status: 401, body: { error: 'Unauthorized sync delta.' } };
+        }
+
+        const remoteUpdatedAt = Number(existing.bundle?.updatedAt || 0);
+        if (
+          typeof baseServerUpdatedAt === 'number' &&
+          baseServerUpdatedAt > 0 &&
+          remoteUpdatedAt > baseServerUpdatedAt
+        ) {
+          return {
+            status: 409,
+            body: {
+              conflict: true,
+              backend: useServerSupabase ? 'supabase' : 'local-server',
+              updatedAt: remoteUpdatedAt,
+              bundle: sanitizeBundleForStorage(existing.bundle, remoteUpdatedAt),
+            },
+          };
+        }
+
+        const serverTs = Math.max(Date.now(), remoteUpdatedAt + 1, Number(delta.updatedAt || 0));
+        const mergedBundle = applyDeltaToServerBundle(existing.bundle, delta, serverTs);
+        const storedHash =
+          existing.passwordHash.startsWith('scrypt$') ? existing.passwordHash : hashPasswordScrypt(passwordHash);
+        const writeResult = await setSyncedRecord(cleanEmail, storedHash, mergedBundle);
+        if (!writeResult.ok) {
+          return {
+            status: 502,
+            body: {
+              ok: false,
+              backend: useServerSupabase ? 'supabase' : 'local-server',
+              error: writeResult.error || 'Cloud sync delta write failed.',
+            },
+          };
+        }
+        return {
+          status: 200,
+          setCookie: true,
+          body: { ok: true, backend: useServerSupabase ? 'supabase' : 'local-server', updatedAt: serverTs },
+        };
+      });
+
+      if ((result as any).setCookie) {
+        setSessionCookie(req, res, cleanEmail);
+      }
+      res.status(result.status).json(result.body);
+    } catch (err: any) {
+      const status = typeof err?.status === 'number' ? err.status : 500;
+      res.status(status).json({ error: err?.message || 'Sync delta failed.' });
+    }
+  });
+
+  // --- CLOUD KNOWLEDGE VAULT BLOB STORAGE (/api/vault/blobs/:docId) ---
+  const MAX_VAULT_BLOB_BYTES = 45 * 1024 * 1024; // 45 MB
+  const sanitizeDocId = (raw: string): string | null => {
+    const clean = String(raw || '').trim();
+    return /^[a-zA-Z0-9_-]{3,80}$/.test(clean) ? clean : null;
+  };
+  const vaultUserPrefix = (email: string) =>
+    crypto.createHash('sha256').update(email.trim().toLowerCase()).digest('hex').slice(0, 32);
+
+  const readRequestBinary = (req: Request, maxBytes: number): Promise<Buffer> =>
+    new Promise((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      let settled = false;
+      const done = (err?: Error, buf?: Buffer) => {
+        if (settled) return;
+        settled = true;
+        if (err) reject(err);
+        else resolve(buf!);
+      };
+      req.on('data', (chunk: Buffer) => {
+        total += chunk.length;
+        if (total > maxBytes) {
+          const err: any = new Error(`File exceeds maximum allowed size (${Math.round(maxBytes / 1024 / 1024)} MB).`);
+          err.status = 413;
+          req.destroy();
+          done(err);
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on('end', () => done(undefined, Buffer.concat(chunks)));
+      req.on('error', (err) => done(err));
+    });
+
+  app.put('/api/vault/blobs/:docId', async (req: Request, res: Response) => {
+    try {
+      const docId = sanitizeDocId(String(req.params.docId || ''));
+      if (!docId) return res.status(400).json({ error: 'Invalid document ID.' });
+
+      const userEmail = String((req as any).mindflowUserEmail || '');
+      const prefix = vaultUserPrefix(userEmail);
+      const storageKey = `${prefix}/${docId}`;
+      const mimeType = String(req.headers['content-type'] || 'application/octet-stream').split(';')[0].trim();
+
+      const bodyBuf = await readRequestBinary(req, MAX_VAULT_BLOB_BYTES);
+      if (bodyBuf.length === 0) {
+        return res.status(400).json({ error: 'Empty file payload.' });
+      }
+
+      if (useServerSupabase) {
+        const upRes = await fetch(
+          `${serverSupabaseUrl}/storage/v1/object/${VAULT_BUCKET_NAME}/${storageKey}`,
+          {
+            method: 'POST',
+            headers: buildServerSupabaseHeaders({
+              'Content-Type': mimeType,
+              'x-upsert': 'true',
+            }),
+            body: new Uint8Array(bodyBuf),
+            signal: AbortSignal.timeout(45_000),
+          }
+        );
+        if (upRes.ok) {
+          return res.json({ ok: true, cloudBlobPath: storageKey, sizeBytes: bodyBuf.length, backend: 'supabase-storage' });
+        }
+        const errText = await upRes.text().catch(() => '');
+        console.warn(`[Vault Cloud] Supabase Storage upload failed (${upRes.status}): ${errText.slice(0, 140)} — falling back to server disk`);
+      }
+
+      const userDir = path.join(VAULT_BLOBS_DIR, prefix);
+      if (!fs.existsSync(userDir)) fs.mkdirSync(userDir, { recursive: true });
+      const filePath = path.join(userDir, docId);
+      const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(tmpPath, bodyBuf);
+      fs.renameSync(tmpPath, filePath);
+      fs.writeFileSync(`${filePath}.meta.json`, JSON.stringify({ mimeType, sizeBytes: bodyBuf.length, updatedAt: Date.now() }), 'utf8');
+
+      res.json({ ok: true, cloudBlobPath: storageKey, sizeBytes: bodyBuf.length, backend: 'local-server' });
+    } catch (err: any) {
+      const status = typeof err?.status === 'number' ? err.status : 500;
+      res.status(status).json({ error: err?.message || 'Vault blob upload failed.' });
+    }
+  });
+
+  app.get('/api/vault/blobs/:docId', async (req: Request, res: Response) => {
+    try {
+      const docId = sanitizeDocId(String(req.params.docId || ''));
+      if (!docId) return res.status(400).json({ error: 'Invalid document ID.' });
+
+      const userEmail = String((req as any).mindflowUserEmail || '');
+      const prefix = vaultUserPrefix(userEmail);
+      const storageKey = `${prefix}/${docId}`;
+
+      if (useServerSupabase) {
+        try {
+          const dlRes = await fetch(
+            `${serverSupabaseUrl}/storage/v1/object/${VAULT_BUCKET_NAME}/${storageKey}`,
+            {
+              headers: buildServerSupabaseHeaders(),
+              signal: AbortSignal.timeout(30_000),
+            }
+          );
+          if (dlRes.ok) {
+            const contentType = dlRes.headers.get('content-type') || 'application/octet-stream';
+            const arrBuf = await dlRes.arrayBuffer();
+            res.setHeader('Content-Type', contentType);
+            res.setHeader('Cache-Control', 'private, max-age=300');
+            return res.send(Buffer.from(arrBuf));
+          }
+        } catch (e: any) {
+          console.warn('[Vault Cloud] Supabase Storage download failed:', e?.message || e);
         }
       }
 
-      // Optimistic concurrency guard: prevent blind overwrite if another device pushed newer changes
-      const remoteUpdatedAt = Number(existing?.bundle?.updatedAt || 0);
-      if (
-        existing &&
-        typeof baseServerUpdatedAt === 'number' &&
-        baseServerUpdatedAt > 0 &&
-        remoteUpdatedAt > baseServerUpdatedAt + 1000
-      ) {
-        return res.status(409).json({
-          conflict: true,
-          backend: useServerSupabase ? 'supabase' : 'local-server',
-          updatedAt: remoteUpdatedAt,
-          bundle: existing.bundle,
-        });
+      const filePath = path.join(VAULT_BLOBS_DIR, prefix, docId);
+      if (!fs.existsSync(filePath)) {
+        return res.status(404).json({ error: 'Vault file not found in cloud storage.' });
+      }
+      let mimeType = 'application/octet-stream';
+      try {
+        const meta = JSON.parse(fs.readFileSync(`${filePath}.meta.json`, 'utf8'));
+        if (meta?.mimeType) mimeType = meta.mimeType;
+      } catch {}
+      res.setHeader('Content-Type', mimeType);
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      fs.createReadStream(filePath).pipe(res);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Vault blob download failed.' });
+    }
+  });
+
+  app.delete('/api/vault/blobs/:docId', async (req: Request, res: Response) => {
+    try {
+      const docId = sanitizeDocId(String(req.params.docId || ''));
+      if (!docId) return res.status(400).json({ error: 'Invalid document ID.' });
+
+      const userEmail = String((req as any).mindflowUserEmail || '');
+      const prefix = vaultUserPrefix(userEmail);
+      const storageKey = `${prefix}/${docId}`;
+
+      if (useServerSupabase) {
+        try {
+          await fetch(`${serverSupabaseUrl}/storage/v1/object/${VAULT_BUCKET_NAME}/${storageKey}`, {
+            method: 'DELETE',
+            headers: buildServerSupabaseHeaders(),
+            signal: AbortSignal.timeout(15_000),
+          });
+        } catch {}
       }
 
-      // Assign server-side monotonic timestamp so client clock skew cannot break sync
-      const serverTs = Math.max(Date.now(), remoteUpdatedAt + 1, Number(bundle.updatedAt || 0));
-      const stampedBundle = { ...bundle, updatedAt: serverTs };
-      const writeResult = await setSyncedRecord(email, passwordHash, stampedBundle);
-      if (!writeResult.ok) {
-        return res.status(502).json({
-          ok: false,
-          backend: useServerSupabase ? 'supabase' : 'local-server',
-          error: writeResult.error || 'Cloud sync write failed.',
-        });
-      }
-      res.json({ ok: true, backend: useServerSupabase ? 'supabase' : 'local-server', updatedAt: serverTs });
+      const filePath = path.join(VAULT_BLOBS_DIR, prefix, docId);
+      try { if (fs.existsSync(filePath)) fs.unlinkSync(filePath); } catch {}
+      try { if (fs.existsSync(`${filePath}.meta.json`)) fs.unlinkSync(`${filePath}.meta.json`); } catch {}
+
+      res.json({ ok: true });
     } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Sync push failed.' });
+      res.status(500).json({ error: err?.message || 'Vault blob delete failed.' });
     }
   });
 
@@ -2173,12 +2983,13 @@ Respond in English using clean Markdown with these sections:
     liteModel: LITE_MODEL,
   });
 
-  app.get('/api/health', (_req: Request, res: Response) => {
+  app.get('/api/health', (req: Request, res: Response) => {
+    const showPrivateMeta = Boolean(getSessionEmail(req)) || isLoopbackRequest(req);
     res.json({
       ok: true,
       mode: isProd ? 'production' : 'development',
       syncBackend: useServerSupabase ? 'supabase' : 'local-server',
-      lanUrls: getLanUrls(),
+      lanUrls: showPrivateMeta ? getLanUrls() : [],
     });
   });
 
@@ -2219,13 +3030,28 @@ Respond in English using clean Markdown with these sections:
     });
   }
 
-  app.listen(PORT, HOST, () => {
+  const server = app.listen(PORT, HOST, () => {
     console.log(`MindFlow server running on http://${HOST}:${PORT} (${isProd ? 'production' : 'development'})`);
     const lanUrls = getLanUrls();
     if (lanUrls.length > 0) {
       console.log(`MindFlow LAN (iPhone/Mobile): ${lanUrls.join('  |  ')}`);
     }
   });
+
+  // Render-friendly timeouts (long enough for SSE flashcards/chat, above ALB/proxy keepalive)
+  server.requestTimeout = 10 * 60 * 1000;
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+
+  const gracefulShutdown = (sig: string) => {
+    console.log(`[Server] Received ${sig}, shutting down gracefully...`);
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 8000).unref();
+  };
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 }
 
 startServer();
