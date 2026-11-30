@@ -1,14 +1,14 @@
 import React, { useState, useEffect, Suspense, lazy, useRef } from 'react';
 import { useStudy, generateId, getLocalDate } from '../context/StudyContext';
 import { useUI } from '../context/UIContext';
-import { parseLocalDate, normalizeDate } from '../utils/dateUtils';
+import { parseLocalDate, normalizeDate, addDaysToLocalDate } from '../utils/dateUtils';
 import { isCardDue, getCardRetrievability } from '../utils/sm2';
 import { extractExamSyllabus, generateRetrospectivePlan } from '../services/geminiService';
 import {
   Calendar, Layers, Activity, Clock, MoreVertical, FolderKanban, Trash2, Edit2,
   GraduationCap, X, Check, Plus, History, Network, CheckCircle2, Circle, Play,
   Zap, AlertTriangle, Target, Hash, Award, Sparkles, FileText, BookOpen, ListChecks,
-  Upload, Loader2, CalendarRange, NotebookPen
+  Upload, Loader2, CalendarRange, NotebookPen, ChevronDown
 } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
 import RichText from '../components/RichText';
@@ -22,7 +22,7 @@ const TestsProjects = () => {
     tests, projects, tasks, sessions, decks, stats, settings, t,
     updateTest, deleteTest, updateProject, deleteProject,
     addTask, addTasks, deleteTask, toggleTaskComplete, addTest, addProject,
-    updateTaskPriority, addSession
+    updateTaskPriority, updateTaskDate, batchUpdateTasks, addSession
   } = useStudy();
   const { showToast, confirmDialog } = useUI();
   const navigate = useNavigate();
@@ -43,7 +43,13 @@ const TestsProjects = () => {
 
   const [gradingTestId, setGradingTestId] = useState<string | null>(null);
   const [gradeInput, setGradeInput] = useState<string>('');
-  const [newTaskInput, setNewTaskInput] = useState<{ projectId: string; title: string; priority: 'low' | 'medium' | 'high' } | null>(null);
+  const [newTaskInput, setNewTaskInput] = useState<{
+    projectId: string;
+    title: string;
+    date: string;
+    priority: 'low' | 'medium' | 'high';
+    testId: string;
+  } | null>(null);
 
   // Project Notes & Diagram states
   const [expandedNotesId, setExpandedNotesId] = useState<string | null>(null);
@@ -152,7 +158,7 @@ const TestsProjects = () => {
       const safeCfu = parseSafeCfu(editingItem.cfu, 6);
       updateTest(editingItem.id, {
         title: editingItem.title,
-        date: editingItem.date,
+        date: editingItem.date ? normalizeDate(editingItem.date) : undefined,
         subject: editingItem.subject,
         grade: safeGrade,
         cumLaude: isCumLaude,
@@ -160,7 +166,10 @@ const TestsProjects = () => {
         cfu: safeCfu
       });
     } else {
-      updateProject(editingItem.id, { title: editingItem.title, deadline: editingItem.date });
+      updateProject(editingItem.id, {
+        title: editingItem.title,
+        deadline: editingItem.date ? normalizeDate(editingItem.date) : undefined
+      });
     }
     setEditingItem(null);
   };
@@ -272,6 +281,13 @@ const TestsProjects = () => {
   };
 
   const handleGenerateRetrospectivePlan = async (test: Test) => {
+    if (!test.date) {
+      showToast(
+        isIt ? 'Imposta prima una data per questo esame per generare il piano a ritroso!' : 'Set an exam date first to generate a backward study plan!',
+        'warning'
+      );
+      return;
+    }
     const topics = (test.syllabus || []).filter(tp => tp.confidence !== 'green');
     if (topics.length === 0) {
       showToast(
@@ -337,21 +353,24 @@ const TestsProjects = () => {
         id: generateId(),
         title: newTaskInput.title.trim(),
         completed: false,
-        date: getLocalDate(),
+        date: newTaskInput.date ? normalizeDate(newTaskInput.date) : getLocalDate(),
         projectId,
-        priority: newTaskInput.priority || 'medium'
+        priority: newTaskInput.priority || 'medium',
+        ...(newTaskInput.testId ? { testId: newTaskInput.testId } : {}),
       });
       setNewTaskInput(null);
     }
   };
 
-  const cyclePriority = (projectId: string) => {
-    setNewTaskInput(prev => {
-      const currentTitle = prev?.projectId === projectId ? prev.title : '';
-      const currentPriority = prev?.projectId === projectId ? prev.priority : 'medium';
-      const nextPriority = currentPriority === 'medium' ? 'high' : currentPriority === 'high' ? 'low' : 'medium';
-      return { projectId, title: currentTitle, priority: nextPriority };
-    });
+  const handleDeleteProjectTaskWithUndo = (task: Task) => {
+    deleteTask(task.id);
+    showToast(
+      isIt ? `Attività "${task.title}" eliminata.` : `Task "${task.title}" deleted.`,
+      'info',
+      undefined,
+      6000,
+      { label: isIt ? 'Annulla' : 'Undo', onClick: () => addTask(task) }
+    );
   };
 
   const cycleTaskPriority = (task: Task) => {
@@ -359,9 +378,12 @@ const TestsProjects = () => {
     updateTaskPriority(task.id, current === 'low' ? 'medium' : current === 'medium' ? 'high' : 'low');
   };
 
+  const updateProjectTaskSubject = (taskId: string, testId: string) => {
+    batchUpdateTasks([{ id: taskId, changes: { testId: testId || undefined } }]);
+  };
+
   const handleAddTest = (e: React.FormEvent) => {
     e.preventDefault();
-    const dateToUse = newTest.date || getLocalDate();
     if (!newTest.title.trim()) return;
     const { grade: initialGrade, cumLaude: initialCumLaude } = parseGradeInput(newTest.grade);
     const maxScore = Math.max(1, parseInt(newTest.maxScore) || 30);
@@ -374,7 +396,7 @@ const TestsProjects = () => {
       id: generateId(),
       title: newTest.title.trim(),
       subject: newTest.subject || 'General',
-      date: dateToUse,
+      date: newTest.date ? normalizeDate(newTest.date) : undefined,
       maxScore,
       cfu: parseSafeCfu(newTest.cfu, 6),
       grade: initialGrade,
@@ -388,8 +410,13 @@ const TestsProjects = () => {
 
   const handleAddProject = (e: React.FormEvent) => {
     e.preventDefault();
-    if (newProject.title.trim() && newProject.deadline) {
-      addProject({ id: generateId(), title: newProject.title.trim(), deadline: newProject.deadline, tasks: [] });
+    if (newProject.title.trim()) {
+      addProject({
+        id: generateId(),
+        title: newProject.title.trim(),
+        deadline: newProject.deadline ? normalizeDate(newProject.deadline) : undefined,
+        tasks: []
+      });
       setNewProject({ title: '', deadline: '' });
       setIsAddingProject(false);
     }
@@ -433,7 +460,9 @@ const TestsProjects = () => {
     `;
 
     const safeTitle = project.title.replace(/"/g, "'");
-    const safeDeadline = `${t('projects.due')}: ${project.deadline}`.replace(/"/g, "'");
+    const safeDeadline = (project.deadline
+      ? `${t('projects.due')}: ${project.deadline}`
+      : (isIt ? 'Scadenza: Da definire' : 'Due: TBD')).replace(/"/g, "'");
 
     code += `\n  Root{{"${safeTitle}"}}:::root`;
     code += `\n  Deadline(["${safeDeadline}"]):::deadline`;
@@ -466,7 +495,20 @@ const TestsProjects = () => {
   };
 
   const todayStr = getLocalDate();
-  const isOverdueDate = (dateStr: string) => dateStr < todayStr;
+  const tomorrowStr = addDaysToLocalDate(todayStr, 1);
+  const isGraded = (test: Test) => (test.grade !== undefined && test.grade !== null && !isNaN(test.grade)) || Boolean(test.cumLaude);
+  const isPastDate = (test: Test) => Boolean(test.date && normalizeDate(test.date) < todayStr);
+  const realTests = tests.filter(ex => ex.type !== 'simulation');
+  const activeTests = realTests.filter(ex => !isGraded(ex) && !isPastDate(ex));
+  const activeTestIds = new Set(activeTests.map(ex => ex.id));
+  const formatExamLabel = (ex: Test) => {
+    const subj = ex.subject?.trim();
+    if (subj && subj.toLowerCase() !== 'general' && subj.toLowerCase() !== ex.title.trim().toLowerCase()) {
+      return `${ex.title} · ${subj}`;
+    }
+    return ex.title;
+  };
+  const isOverdueDate = (dateStr?: string) => Boolean(dateStr && normalizeDate(dateStr) < todayStr);
   const getPriorityStyle = (p?: string) =>
     p === 'high' ? { bg: 'bg-rose-500/10', text: 'text-rose-500', border: 'border-rose-500/20' }
       : p === 'low' ? { bg: 'bg-blue-500/10', text: 'text-blue-500', border: 'border-blue-500/20' }
@@ -475,27 +517,33 @@ const TestsProjects = () => {
     val >= 8 ? 'text-emerald-500 accent-emerald-500' : val >= 5 ? 'text-amber-500 accent-amber-500' : 'text-rose-500 accent-rose-500';
 
   const sortedProjects = [...projects].sort((a, b) => {
-    if (a.completed === b.completed) return new Date(a.deadline).getTime() - new Date(b.deadline).getTime();
-    return a.completed ? 1 : -1;
+    if (Boolean(a.completed) !== Boolean(b.completed)) return a.completed ? 1 : -1;
+    const dA = a.deadline ? normalizeDate(a.deadline) : '9999-99-99';
+    const dB = b.deadline ? normalizeDate(b.deadline) : '9999-99-99';
+    if (dA !== dB) return dA.localeCompare(dB);
+    return a.title.localeCompare(b.title);
   });
 
-  const isGraded = (test: Test) => (test.grade !== undefined && test.grade !== null && !isNaN(test.grade)) || Boolean(test.cumLaude);
-  const isPastDate = (test: Test) => test.date < todayStr;
-
-  const upcomingTests = tests.filter(ex => !isGraded(ex) && !isPastDate(ex)).sort((a, b) => a.date.localeCompare(b.date));
-  const pastTests = tests.filter(ex => isGraded(ex) || isPastDate(ex)).sort((a, b) => b.date.localeCompare(a.date) || a.title.localeCompare(b.title));
+  const upcomingTests = tests
+    .filter(ex => !isGraded(ex) && !isPastDate(ex))
+    .sort((a, b) => (a.date ? normalizeDate(a.date) : '9999-99-99').localeCompare(b.date ? normalizeDate(b.date) : '9999-99-99') || a.title.localeCompare(b.title));
+  const pastTests = tests
+    .filter(ex => isGraded(ex) || isPastDate(ex))
+    .sort((a, b) => (b.date ? normalizeDate(b.date) : '').localeCompare(a.date ? normalizeDate(a.date) : '') || a.title.localeCompare(b.title));
 
   const renderTestCard = (test: Test, isPast: boolean) => {
     const todayMidnight = parseLocalDate(todayStr).getTime();
-    const testMidnight = parseLocalDate(test.date).getTime();
-    const daysLeft = Math.round((testMidnight - todayMidnight) / (1000 * 3600 * 24));
+    const hasDate = Boolean(test.date);
+    const daysLeft = hasDate
+      ? Math.round((parseLocalDate(test.date!).getTime() - todayMidnight) / (1000 * 3600 * 24))
+      : null;
     const memHealth = getMemoryHealth(test);
     const max = test.maxScore || 30;
     const isSimulation = test.type === 'simulation';
     const cfu = test.cfu !== undefined && test.cfu !== null ? Number(test.cfu) : 6;
     const readiness = test.readiness || 1;
 
-    const needsReview = !isPast && test.grade === undefined && (memHealth < 60 || (daysLeft <= 5 && readiness < 7));
+    const needsReview = !isPast && test.grade === undefined && (memHealth < 60 || (daysLeft !== null && daysLeft <= 5 && readiness < 7));
     const isCritical = memHealth < 45;
 
     let displayGrade: string | number = '?';
@@ -524,7 +572,14 @@ const TestsProjects = () => {
               <input autoFocus value={editingItem.title} onChange={e => setEditingItem({ ...editingItem, title: e.target.value })} className="w-full bg-[var(--bg-input)] border border-violet-500 rounded px-2 py-1 text-sm outline-none font-bold" />
               <div className="flex gap-2">
                 <input value={editingItem.subject || ''} onChange={e => setEditingItem({ ...editingItem, subject: e.target.value })} className="w-1/2 bg-[var(--bg-input)] border border-[var(--border)] rounded px-2 py-1 text-xs outline-none" placeholder={t('projects.subjectPlaceholder')} />
-                <input type="date" value={editingItem.date} onChange={e => setEditingItem({ ...editingItem, date: e.target.value })} className="w-1/2 bg-[var(--bg-input)] border border-[var(--border)] rounded px-2 py-1 text-xs outline-none" />
+                <div className="w-1/2 flex items-center gap-1">
+                  <input type="date" value={editingItem.date} onChange={e => setEditingItem({ ...editingItem, date: e.target.value })} className="flex-1 min-w-0 bg-[var(--bg-input)] border border-[var(--border)] rounded px-2 py-1 text-xs outline-none" />
+                  {editingItem.date && (
+                    <button type="button" onClick={() => setEditingItem({ ...editingItem, date: '' })} className="p-1 text-[var(--text-muted)] hover:text-rose-500 rounded" title={isIt ? 'Rimuovi data (non in calendario)' : 'Clear date (remove from calendar)'}>
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
               </div>
               <div className="flex gap-2">
                 <div className="flex-[2] flex items-center gap-1 bg-[var(--bg-input)] rounded px-2 py-1 border border-[var(--border)]">
@@ -567,10 +622,16 @@ const TestsProjects = () => {
           {!editingItem && (
             <div className="flex items-center gap-2 shrink-0">
               {!isPast && (
-                <div className={`px-2 py-1 rounded-md text-xs font-bold border flex flex-col items-center min-w-[40px] ${daysLeft < 3 ? 'bg-rose-500/10 text-rose-500 border-rose-500/20' : 'bg-[var(--bg-input)] text-[var(--text-muted)] border-[var(--border)]'}`}>
-                  <span className="text-sm leading-none">{daysLeft > 0 ? daysLeft : 0}</span>
-                  <span className="text-[8px] uppercase">{daysLeft > 0 ? t('common.days') : t('projects.due')}</span>
-                </div>
+                daysLeft !== null ? (
+                  <div className={`px-2 py-1 rounded-md text-xs font-bold border flex flex-col items-center min-w-[40px] ${daysLeft < 3 ? 'bg-rose-500/10 text-rose-500 border-rose-500/20' : 'bg-[var(--bg-input)] text-[var(--text-muted)] border-[var(--border)]'}`}>
+                    <span className="text-sm leading-none">{daysLeft > 0 ? daysLeft : 0}</span>
+                    <span className="text-[8px] uppercase">{daysLeft > 0 ? t('common.days') : t('projects.due')}</span>
+                  </div>
+                ) : (
+                  <div className="px-2 py-1 rounded-md text-[9px] font-mono uppercase font-bold border bg-[var(--bg-input)] text-[var(--text-muted)] border-[var(--border)]" title={isIt ? 'Data non impostata (non appare nel calendario)' : 'No date set (hidden from calendar)'}>
+                    {isIt ? 'Senza data' : 'No date'}
+                  </div>
+                )
               )}
               <button
                 onClick={(e) => { e.stopPropagation(); setActiveMenu(activeMenu?.id === test.id ? null : { type: 'test', id: test.id }); }}
@@ -579,7 +640,7 @@ const TestsProjects = () => {
                 <MoreVertical size={16} />
                 {activeMenu?.id === test.id && activeMenu.type === 'test' && (
                   <div className="absolute right-0 top-8 bg-[var(--bg-card)] border border-[var(--border)] rounded-lg shadow-xl z-50 w-36 overflow-hidden animate-fade-in">
-                    <button onClick={(e) => { e.stopPropagation(); setEditingItem({ type: 'test', id: test.id, title: test.title, subject: test.subject, date: test.date, maxScore: test.maxScore, cfu: test.cfu, grade: test.cumLaude ? '30L' : test.grade }); setActiveMenu(null); }} className="w-full text-left px-3.5 py-2 text-xs text-[var(--text-main)] hover:bg-[var(--bg-hover)] flex items-center gap-2">
+                    <button onClick={(e) => { e.stopPropagation(); setEditingItem({ type: 'test', id: test.id, title: test.title, subject: test.subject, date: test.date || '', maxScore: test.maxScore, cfu: test.cfu, grade: test.cumLaude ? '30L' : test.grade }); setActiveMenu(null); }} className="w-full text-left px-3.5 py-2 text-xs text-[var(--text-main)] hover:bg-[var(--bg-hover)] flex items-center gap-2">
                       <Edit2 size={12} /> {t('common.edit')}
                     </button>
                     <button onClick={(e) => { e.stopPropagation(); handleDeleteTestConfirm(test); }} className="w-full text-left px-3.5 py-2 text-xs hover:bg-[var(--bg-hover)] text-rose-500 flex items-center gap-2">
@@ -799,7 +860,9 @@ const TestsProjects = () => {
         )}
 
         <div className="mt-3 pt-2.5 border-t border-[var(--border)] flex items-center justify-between text-[10px] text-[var(--text-muted)]">
-          <span className="flex items-center gap-1"><Clock size={10} /> {test.date}</span>
+          <span className="flex items-center gap-1">
+            <Clock size={10} /> {test.date || (isIt ? 'Data da definire' : 'Date TBD')}
+          </span>
           {isPast && !isGraded(test) && <span className="text-amber-500 font-bold">{t('projects.missingGrade')}</span>}
         </div>
       </div>
@@ -835,7 +898,19 @@ const TestsProjects = () => {
                 <div className="space-y-3">
                   <input autoFocus placeholder={t('projects.titlePlaceholder')} value={newTest.title} onChange={e => setNewTest({ ...newTest, title: e.target.value })} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-3 py-2 text-sm outline-none focus:border-rose-500" required />
                   <input placeholder={t('projects.subjectPlaceholder')} value={newTest.subject} onChange={e => setNewTest({ ...newTest, subject: e.target.value })} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-3 py-2 text-sm outline-none focus:border-rose-500" />
-                  <input type="date" value={newTest.date} onChange={e => setNewTest({ ...newTest, date: e.target.value })} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-3 py-2 text-sm outline-none focus:border-rose-500" />
+                  <div>
+                    <label className="text-[9px] uppercase font-bold text-[var(--text-muted)] pl-1 mb-1 block">
+                      {isIt ? 'Data esame (opzionale — se vuota non va in calendario)' : 'Exam date (optional — omitted from calendar if empty)'}
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input type="date" value={newTest.date} onChange={e => setNewTest({ ...newTest, date: e.target.value })} className="flex-1 bg-[var(--bg-input)] border border-[var(--border)] rounded px-3 py-2 text-sm outline-none focus:border-rose-500" />
+                      {newTest.date && (
+                        <button type="button" onClick={() => setNewTest({ ...newTest, date: '' })} className="p-2 text-[var(--text-muted)] hover:text-rose-500 rounded bg-[var(--bg-input)] border border-[var(--border)]" title={isIt ? 'Rimuovi data' : 'Clear date'}>
+                          <X size={14} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
                   <div className="flex gap-2">
                     <div className="flex-1">
                       <label className="text-[9px] uppercase font-bold text-[var(--text-muted)] pl-1 mb-1 block">{t('projects.maxScore')}</label>
@@ -904,7 +979,19 @@ const TestsProjects = () => {
               </div>
               <div className="space-y-3">
                 <input autoFocus placeholder={t('projects.titlePlaceholder')} value={newProject.title} onChange={e => setNewProject({ ...newProject, title: e.target.value })} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-3 py-2 text-sm outline-none focus:border-violet-500" required />
-                <input type="date" value={newProject.deadline} onChange={e => setNewProject({ ...newProject, deadline: e.target.value })} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-3 py-2 text-sm outline-none focus:border-violet-500" required />
+                <div>
+                  <label className="text-[9px] uppercase font-bold text-[var(--text-muted)] pl-1 mb-1 block">
+                    {isIt ? 'Scadenza (opzionale — se vuota non va in calendario)' : 'Deadline (optional — omitted from calendar if empty)'}
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input type="date" value={newProject.deadline} onChange={e => setNewProject({ ...newProject, deadline: e.target.value })} className="flex-1 bg-[var(--bg-input)] border border-[var(--border)] rounded px-3 py-2 text-sm outline-none focus:border-violet-500" />
+                    {newProject.deadline && (
+                      <button type="button" onClick={() => setNewProject({ ...newProject, deadline: '' })} className="p-2 text-[var(--text-muted)] hover:text-rose-500 rounded bg-[var(--bg-input)] border border-[var(--border)]" title={isIt ? 'Rimuovi scadenza' : 'Clear deadline'}>
+                        <X size={14} />
+                      </button>
+                    )}
+                  </div>
+                </div>
                 <button type="submit" className="w-full bg-violet-500 text-white py-2 rounded-lg text-sm font-bold hover:bg-violet-600 transition-colors">{t('projects.createProject')}</button>
               </div>
             </form>
@@ -917,7 +1004,15 @@ const TestsProjects = () => {
                 <p className="text-sm">{t('projects.noProjects')}</p>
               </div>
             ) : sortedProjects.map(project => {
-              const projectTasks = tasks.filter(tk => tk.projectId === project.id).sort((a, b) => (a.order || 0) - (b.order || 0));
+              const projectTasks = tasks
+                .filter(tk => tk.projectId === project.id)
+                .sort((a, b) => {
+                  if (a.completed !== b.completed) return a.completed ? 1 : -1;
+                  const dA = a.date && a.date !== 'null' ? normalizeDate(a.date) : '9999-99-99';
+                  const dB = b.date && b.date !== 'null' ? normalizeDate(b.date) : '9999-99-99';
+                  if (dA !== dB) return dA.localeCompare(dB);
+                  return (a.order || 0) - (b.order || 0);
+                });
               const completedTasks = projectTasks.filter(tk => tk.completed).length;
               const progress = projectTasks.length > 0 ? Math.round((completedTasks / projectTasks.length) * 100) : 0;
               const isPast = isOverdueDate(project.deadline) && !project.completed;
@@ -928,7 +1023,14 @@ const TestsProjects = () => {
                     {editingItem?.id === project.id && editingItem.type === 'project' ? (
                       <div className="flex flex-col gap-2 w-full mr-4">
                         <input autoFocus value={editingItem.title} onChange={e => setEditingItem({ ...editingItem, title: e.target.value })} className="w-full bg-[var(--bg-input)] border border-violet-500 rounded px-2 py-1 text-sm outline-none font-bold" />
-                        <input type="date" value={editingItem.date} onChange={e => setEditingItem({ ...editingItem, date: e.target.value })} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-2 py-1 text-xs outline-none" />
+                        <div className="flex items-center gap-1.5">
+                          <input type="date" value={editingItem.date} onChange={e => setEditingItem({ ...editingItem, date: e.target.value })} className="flex-1 bg-[var(--bg-input)] border border-[var(--border)] rounded px-2 py-1 text-xs outline-none" />
+                          {editingItem.date && (
+                            <button type="button" onClick={() => setEditingItem({ ...editingItem, date: '' })} className="p-1 text-[var(--text-muted)] hover:text-rose-500 rounded" title={isIt ? 'Rimuovi scadenza' : 'Clear deadline'}>
+                              <X size={12} />
+                            </button>
+                          )}
+                        </div>
                         <div className="flex justify-end gap-2">
                           <button onClick={() => setEditingItem(null)} className="text-rose-500 hover:bg-[var(--bg-input)] p-1.5 rounded"><X size={14} /></button>
                           <button onClick={handleSaveEdit} className="text-emerald-500 hover:bg-[var(--bg-input)] p-1.5 rounded"><Check size={14} /></button>
@@ -942,7 +1044,7 @@ const TestsProjects = () => {
                             {isPast && <span className="text-[10px] font-mono bg-rose-500/15 text-rose-400 px-2 py-0.5 rounded-full">OVERDUE</span>}
                           </h3>
                           <div className="flex items-center gap-3 text-xs text-[var(--text-muted)] mt-1 font-mono">
-                            <span>{t('projects.due')}: {project.deadline}</span>
+                            <span>{project.deadline ? `${t('projects.due')}: ${project.deadline}` : (isIt ? 'Nessuna scadenza' : 'No deadline')}</span>
                             <span>•</span>
                             <span>{completedTasks}/{projectTasks.length} ({progress}%)</span>
                           </div>
@@ -970,7 +1072,7 @@ const TestsProjects = () => {
                             <MoreVertical size={16} />
                             {activeMenu?.id === project.id && activeMenu.type === 'project' && (
                               <div className="absolute right-0 top-9 bg-[var(--bg-card)] border border-[var(--border)] rounded-xl shadow-2xl z-50 w-44 overflow-hidden animate-fade-in">
-                                <button onClick={(e) => { e.stopPropagation(); setEditingItem({ type: 'project', id: project.id, title: project.title, date: project.deadline }); setActiveMenu(null); }} className="w-full text-left px-4 py-2.5 text-xs text-[var(--text-main)] hover:bg-[var(--bg-hover)] flex items-center gap-2">
+                                <button onClick={(e) => { e.stopPropagation(); setEditingItem({ type: 'project', id: project.id, title: project.title, date: project.deadline || '' }); setActiveMenu(null); }} className="w-full text-left px-4 py-2.5 text-xs text-[var(--text-main)] hover:bg-[var(--bg-hover)] flex items-center gap-2">
                                   <Edit2 size={12} /> {t('common.edit')}
                                 </button>
                                 <button onClick={(e) => { e.stopPropagation(); updateProject(project.id, { completed: !project.completed }); setActiveMenu(null); }} className="w-full text-left px-4 py-2.5 text-xs text-[var(--text-main)] hover:bg-[var(--bg-hover)] flex items-center gap-2">
@@ -1032,32 +1134,116 @@ const TestsProjects = () => {
                     </div>
                   )}
 
-                  {/* Project Tasks (Mobile touch-friendly controls!) */}
+                  {/* Project Tasks (Day, Priority & optional Subject editable!) */}
                   <div className="p-2 space-y-1">
                     {projectTasks.map(task => {
                       const pStyle = getPriorityStyle(task.priority);
+                      const taskDate = task.date && task.date !== 'null' ? normalizeDate(task.date) : '';
+                      const isTaskOverdue = !task.completed && Boolean(taskDate) && taskDate < todayStr;
+                      const isTaskToday = !task.completed && taskDate === todayStr;
+                      const linkedExam = task.testId ? realTests.find(ex => ex.id === task.testId) : undefined;
+                      const isLegacyLinkedExam = Boolean(linkedExam && !activeTestIds.has(linkedExam.id));
+
                       return (
-                        <div key={task.id} className="group flex items-center gap-2.5 p-2 rounded-lg hover:bg-[var(--bg-input)] transition-colors text-sm">
-                          <button onClick={() => toggleTaskComplete(task.id)} className="text-[var(--text-muted)] hover:text-emerald-500 shrink-0">
-                            {task.completed ? <CheckCircle2 size={18} className="text-emerald-500" /> : <Circle size={18} />}
-                          </button>
-                          <span className={`flex-1 min-w-0 truncate ${task.completed ? 'text-[var(--text-muted)] line-through' : 'text-[var(--text-main)]'}`}>{task.title}</span>
-                          <div className="flex items-center gap-1.5 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity shrink-0">
-                            {!task.completed && (
+                        <div key={task.id} className="group flex flex-wrap sm:flex-nowrap items-center gap-2 p-2 rounded-lg hover:bg-[var(--bg-input)] transition-colors text-sm">
+                          <div className="flex items-start sm:items-center gap-2.5 flex-1 min-w-[160px]">
+                            <button onClick={() => toggleTaskComplete(task.id)} className="text-[var(--text-muted)] hover:text-emerald-500 shrink-0 mt-0.5 sm:mt-0">
+                              {task.completed ? <CheckCircle2 size={18} className="text-emerald-500" /> : <Circle size={18} />}
+                            </button>
+                            <div className="flex-1 min-w-0">
+                              <span className={`block break-words sm:truncate ${task.completed ? 'text-[var(--text-muted)] line-through' : 'text-[var(--text-main)]'}`}>
+                                {task.title}
+                              </span>
+                              {(activeTests.length > 0 || linkedExam) && (linkedExam || !task.completed) && (
+                                <div className="mt-0.5">
+                                  <div className="relative inline-flex items-center">
+                                    <GraduationCap
+                                      size={10}
+                                      className={`pointer-events-none absolute left-1.5 ${linkedExam ? 'text-rose-500' : 'text-[var(--text-muted)]'}`}
+                                    />
+                                    <select
+                                      value={task.testId || ''}
+                                      onChange={(e) => updateProjectTaskSubject(task.id, e.target.value)}
+                                      onClick={(e) => e.stopPropagation()}
+                                      aria-label={isIt ? 'Materia associata' : 'Linked subject'}
+                                      title={isIt ? 'Associa o cambia materia/esame' : 'Assign or change subject/exam'}
+                                      className={`appearance-none cursor-pointer text-[10px] pl-5 pr-4 py-0.5 rounded-md outline-none max-w-[175px] truncate transition-colors ${
+                                        linkedExam
+                                          ? 'font-medium bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/25 hover:bg-rose-500/20'
+                                          : 'border border-dashed border-[var(--border)] text-[var(--text-muted)] hover:text-rose-500 hover:border-rose-500/40 bg-transparent hover:bg-rose-500/5 opacity-70 md:opacity-50 md:group-hover:opacity-100'
+                                      }`}
+                                    >
+                                      <option value="">
+                                        {linkedExam
+                                          ? (isIt ? '— Nessuna materia' : '— No subject')
+                                          : (isIt ? '+ Materia' : '+ Subject')}
+                                      </option>
+                                      {isLegacyLinkedExam && linkedExam && (
+                                        <option value={linkedExam.id}>
+                                          {formatExamLabel(linkedExam)} ({isIt ? 'passato' : 'past'})
+                                        </option>
+                                      )}
+                                      {activeTests.map(ex => (
+                                        <option key={ex.id} value={ex.id}>{formatExamLabel(ex)}</option>
+                                      ))}
+                                    </select>
+                                    <ChevronDown
+                                      size={9}
+                                      className={`pointer-events-none absolute right-1 ${linkedExam ? 'text-rose-500/70' : 'text-[var(--text-muted)]/70'}`}
+                                    />
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 pl-7 sm:pl-0 shrink-0">
+                            {!task.completed ? (
                               <>
+                                <input
+                                  type="date"
+                                  value={taskDate}
+                                  onChange={(e) => {
+                                    if (e.target.value) updateTaskDate(task.id, e.target.value);
+                                  }}
+                                  onClick={(e) => e.stopPropagation()}
+                                  title={isIt ? 'Giorno pianificato' : 'Scheduled day'}
+                                  className={`text-[10px] font-mono rounded-md px-1.5 py-0.5 border outline-none focus:border-violet-500 max-w-[122px] transition-colors ${
+                                    isTaskOverdue
+                                      ? 'bg-amber-500/10 border-amber-500/35 text-amber-600 dark:text-amber-400 font-semibold'
+                                      : isTaskToday
+                                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400 font-semibold'
+                                        : 'bg-[var(--bg-input)] border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                                  }`}
+                                />
                                 <button
-                                  onClick={() => navigate('/session', { state: { taskId: task.id, taskTitle: task.title } })}
-                                  className="p-1 text-violet-400 hover:bg-violet-500/10 rounded"
-                                  title="Focus"
+                                  type="button"
+                                  onClick={() => cycleTaskPriority(task)}
+                                  title={isIt ? 'Clicca per cambiare priorità' : 'Click to cycle priority'}
+                                  className={`text-[9px] px-1.5 py-0.5 rounded border uppercase font-bold cursor-pointer transition-colors ${pStyle.bg} ${pStyle.text} ${pStyle.border}`}
+                                >
+                                  {t(`tasks.priority.${task.priority || 'medium'}`)}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => navigate('/session', { state: { taskId: task.id, taskTitle: task.title, testId: task.testId } })}
+                                  className="p-1 text-violet-500 hover:bg-violet-500/10 rounded opacity-100 md:opacity-60 md:group-hover:opacity-100 transition-opacity"
+                                  title={isIt ? 'Avvia Focus' : 'Start Focus'}
                                 >
                                   <Play size={13} />
                                 </button>
-                                <button onClick={() => cycleTaskPriority(task)} className={`text-[9px] px-1.5 py-0.5 rounded border uppercase font-bold ${pStyle.bg} ${pStyle.text} ${pStyle.border}`}>
-                                  {task.priority || 'medium'}
-                                </button>
                               </>
+                            ) : (
+                              taskDate && (
+                                <span className="text-[10px] font-mono text-[var(--text-muted)] opacity-75">{taskDate}</span>
+                              )
                             )}
-                            <button onClick={() => deleteTask(task.id)} className="p-1 text-rose-500 hover:bg-rose-500/10 rounded">
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteProjectTaskWithUndo(task)}
+                              className="p-1 text-rose-500 hover:bg-rose-500/10 rounded opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity"
+                              title={t('common.delete')}
+                            >
                               <Trash2 size={14} />
                             </button>
                           </div>
@@ -1066,33 +1252,114 @@ const TestsProjects = () => {
                     })}
 
                     {!project.completed && (
-                      <form
-                        onSubmit={(e) => handleQuickTaskAdd(e, project.id)}
-                        className="flex items-center gap-2 p-2 mt-1 rounded-lg hover:bg-[var(--bg-input)] transition-colors group"
-                        onClick={() => newTaskInput?.projectId !== project.id && setNewTaskInput({ projectId: project.id, title: '', priority: 'medium' })}
-                      >
-                        <Plus size={18} className="text-[var(--text-muted)] group-hover:text-violet-500 shrink-0" />
-                        {newTaskInput?.projectId === project.id ? (
-                          <div className="flex-1 flex items-center gap-2">
+                      newTaskInput?.projectId === project.id ? (
+                        <form
+                          onSubmit={(e) => handleQuickTaskAdd(e, project.id)}
+                          className="p-2.5 mt-1.5 rounded-xl bg-[var(--bg-input)] border border-violet-500/40 space-y-2 animate-fade-in"
+                        >
+                          <div className="flex items-center gap-2">
+                            <Plus size={16} className="text-violet-500 shrink-0" />
                             <input
                               autoFocus
                               value={newTaskInput.title}
                               onChange={e => setNewTaskInput({ ...newTaskInput, title: e.target.value })}
+                              onKeyDown={e => { if (e.key === 'Escape') setNewTaskInput(null); }}
                               placeholder={t('projects.addTask')}
-                              className="flex-1 bg-transparent border-none outline-none text-sm text-[var(--text-main)] placeholder-[var(--text-muted)]"
-                              onBlur={() => !newTaskInput.title.trim() && setNewTaskInput(null)}
+                              className="flex-1 min-w-0 bg-transparent border-none outline-none text-sm text-[var(--text-main)] placeholder-[var(--text-muted)]"
                             />
-                            <button type="button" onMouseDown={(e) => { e.preventDefault(); cyclePriority(project.id); }} className={`text-[9px] px-1.5 py-0.5 rounded border uppercase font-bold ${getPriorityStyle(newTaskInput.priority).text} ${getPriorityStyle(newTaskInput.priority).bg} ${getPriorityStyle(newTaskInput.priority).border}`}>
-                              {t(`tasks.priority.${newTaskInput.priority}`)}
-                            </button>
-                            <button type="submit" onMouseDown={(e) => e.preventDefault()} disabled={!newTaskInput.title.trim()} className="p-1 rounded bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white">
+                            <button
+                              type="submit"
+                              disabled={!newTaskInput.title.trim()}
+                              className="px-2 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1 shrink-0"
+                            >
                               <Check size={12} />
                             </button>
+                            <button
+                              type="button"
+                              onClick={() => setNewTaskInput(null)}
+                              className="p-1 rounded-lg text-[var(--text-muted)] hover:text-rose-500 hover:bg-[var(--bg-card)] shrink-0"
+                              title={t('common.cancel')}
+                            >
+                              <X size={13} />
+                            </button>
                           </div>
-                        ) : (
-                          <span className="text-sm text-[var(--text-muted)] cursor-text flex-1">{t('projects.addTask')}</span>
-                        )}
-                      </form>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[var(--border)]/60">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setNewTaskInput({ ...newTaskInput, date: todayStr })}
+                                className={`text-[10px] font-mono px-2 py-0.5 rounded border transition-colors ${
+                                  newTaskInput.date === todayStr
+                                    ? 'bg-violet-500/15 text-violet-500 border-violet-500/40 font-bold'
+                                    : 'bg-[var(--bg-card)] text-[var(--text-muted)] border-[var(--border)]'
+                                }`}
+                              >
+                                {t('tasks.today')}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setNewTaskInput({ ...newTaskInput, date: tomorrowStr })}
+                                className={`text-[10px] font-mono px-2 py-0.5 rounded border transition-colors ${
+                                  newTaskInput.date === tomorrowStr
+                                    ? 'bg-violet-500/15 text-violet-500 border-violet-500/40 font-bold'
+                                    : 'bg-[var(--bg-card)] text-[var(--text-muted)] border-[var(--border)]'
+                                }`}
+                              >
+                                {t('tasks.tomorrow')}
+                              </button>
+                              <input
+                                type="date"
+                                value={newTaskInput.date}
+                                onChange={e => e.target.value && setNewTaskInput({ ...newTaskInput, date: e.target.value })}
+                                className="text-[10px] font-mono bg-[var(--bg-card)] border border-[var(--border)] rounded-md px-1.5 py-0.5 text-[var(--text-main)] focus:border-violet-500 outline-none max-w-[125px]"
+                              />
+                              {activeTests.length > 0 && (
+                                <select
+                                  value={newTaskInput.testId}
+                                  onChange={e => setNewTaskInput({ ...newTaskInput, testId: e.target.value })}
+                                  className="text-[10px] bg-[var(--bg-card)] border border-[var(--border)] rounded-md px-1.5 py-0.5 text-[var(--text-muted)] focus:border-violet-500 outline-none max-w-[135px]"
+                                >
+                                  <option value="">🎓 {isIt ? 'Materia...' : 'Subject...'}</option>
+                                  {activeTests.map(ex => (
+                                    <option key={ex.id} value={ex.id}>{formatExamLabel(ex)}</option>
+                                  ))}
+                                </select>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-1 bg-[var(--bg-card)] p-0.5 rounded-lg border border-[var(--border)]">
+                              {(['low', 'medium', 'high'] as const).map(p => {
+                                const style = getPriorityStyle(p);
+                                const active = newTaskInput.priority === p;
+                                return (
+                                  <button
+                                    key={p}
+                                    type="button"
+                                    onClick={() => setNewTaskInput({ ...newTaskInput, priority: p })}
+                                    className={`text-[9px] px-2 py-0.5 rounded uppercase font-bold transition-all ${
+                                      active
+                                        ? `${style.bg} ${style.text} border ${style.border}`
+                                        : 'text-[var(--text-muted)] hover:text-[var(--text-main)] border border-transparent'
+                                    }`}
+                                  >
+                                    {t(`tasks.priority.${p}`)}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </form>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setNewTaskInput({ projectId: project.id, title: '', date: todayStr, priority: 'medium', testId: '' })}
+                          className="w-full flex items-center gap-2 p-2 mt-1 rounded-lg hover:bg-[var(--bg-input)] transition-colors group text-left"
+                        >
+                          <Plus size={18} className="text-[var(--text-muted)] group-hover:text-violet-500 shrink-0" />
+                          <span className="text-sm text-[var(--text-muted)] flex-1">{t('projects.addTask')}</span>
+                        </button>
+                      )
                     )}
                   </div>
                 </div>

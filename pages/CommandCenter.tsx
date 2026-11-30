@@ -76,16 +76,16 @@ const CommandCenter: React.FC = () => {
     [sessions, today]
   );
 
-  // Next upcoming real exam
+  // Next upcoming real exam (with a scheduled date)
   const nextExam = useMemo(() => {
     const upcoming = tests
-      .filter(ex => ex.type !== 'simulation' && ex.date >= today && ex.grade === undefined && !ex.cumLaude)
-      .sort((a, b) => a.date.localeCompare(b.date));
+      .filter(ex => ex.type !== 'simulation' && Boolean(ex.date) && ex.date! >= today && ex.grade === undefined && !ex.cumLaude)
+      .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
     return upcoming[0] || null;
   }, [tests, today]);
 
   const nextExamDaysLeft = useMemo(() => {
-    if (!nextExam) return null;
+    if (!nextExam?.date) return null;
     const diff = parseLocalDate(nextExam.date).getTime() - parseLocalDate(today).getTime();
     return Math.max(0, Math.round(diff / (1000 * 60 * 60 * 24)));
   }, [nextExam, today]);

@@ -272,6 +272,8 @@ export interface CoachContextPayload {
   tasks: any[];
   tests: any[];
   projects: any[];
+  sessions?: any[];
+  quizAttempts?: any[];
   dna?: StudyDNA;
   decksSummary?: { totalDecks: number; dueToday: number; leechCards: string[] };
 }

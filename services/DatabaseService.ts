@@ -404,7 +404,7 @@ export class DatabaseService {
       sql += snap.tests
         .map(
           (t) =>
-            `('${this.escape(t.id)}', '${this.escape(t.user_id)}', '${this.escape(t.title)}', '${this.escape(t.date)}', '${this.escape(t.subject || '')}', ${t.grade !== undefined ? t.grade : 'NULL'}, ${t.readiness !== undefined ? t.readiness : 'NULL'}, ${t.maxScore || 30}, ${t.cfu ?? 6}, ${t.cumLaude ? 1 : 0}, '${this.escape(t.type || 'real')}', ${t.durationMinutes || 0}, ${t.completedAt || 0}, '${this.escape(JSON.stringify(t.syllabus || []))}')`
+            `('${this.escape(t.id)}', '${this.escape(t.user_id)}', '${this.escape(t.title)}', '${this.escape(t.date || '')}', '${this.escape(t.subject || '')}', ${t.grade !== undefined ? t.grade : 'NULL'}, ${t.readiness !== undefined ? t.readiness : 'NULL'}, ${t.maxScore || 30}, ${t.cfu ?? 6}, ${t.cumLaude ? 1 : 0}, '${this.escape(t.type || 'real')}', ${t.durationMinutes || 0}, ${t.completedAt || 0}, '${this.escape(JSON.stringify(t.syllabus || []))}')`
         )
         .join(',\n') + ';\n\n';
     }
@@ -416,7 +416,7 @@ export class DatabaseService {
       sql += snap.projects
         .map(
           (p) =>
-            `('${this.escape(p.id)}', '${this.escape(p.user_id)}', '${this.escape(p.title)}', '${this.escape(p.deadline)}', ${p.completed ? 1 : 0}, '${this.escape(p.description || '')}')`
+            `('${this.escape(p.id)}', '${this.escape(p.user_id)}', '${this.escape(p.title)}', '${this.escape(p.deadline || '')}', ${p.completed ? 1 : 0}, '${this.escape(p.description || '')}')`
         )
         .join(',\n') + ';\n\n';
     }
@@ -546,7 +546,7 @@ export class DatabaseService {
               id: values[0],
               user_id: values[1],
               title: values[2],
-              date: values[3],
+              date: values[3] || undefined,
               subject: values[4] || undefined,
               grade: values[5] === 'NULL' || values[5] === '' ? undefined : parseFloat(values[5]),
               readiness: values[6] === 'NULL' || values[6] === '' ? undefined : parseInt(values[6]),
@@ -563,7 +563,7 @@ export class DatabaseService {
               id: values[0],
               user_id: values[1],
               title: values[2],
-              deadline: values[3],
+              deadline: values[3] || undefined,
               completed: values[4] === '1',
               description: values[5] || undefined,
               tasks: [],

@@ -1432,7 +1432,7 @@ const CardStudy = () => {
                   <label className="text-[10px] uppercase font-bold text-[var(--text-muted)] block mb-1">{t('cardStudy.linkExamOptional')}</label>
                   <select value={newDeckTestId} onChange={e => setNewDeckTestId(e.target.value)} className="w-full sm:w-72 bg-[var(--bg-input)] border border-[var(--border)] rounded-xl px-3 py-1.5 text-xs text-[var(--text-main)] outline-none">
                     <option value="">—</option>
-                    {realTests.map(exam => <option key={exam.id} value={exam.id}>{exam.title} ({exam.date})</option>)}
+                    {realTests.map(exam => <option key={exam.id} value={exam.id}>{exam.title}{exam.date ? ` (${exam.date})` : ''}</option>)}
                   </select>
                 </div>
               )}
@@ -2183,7 +2183,7 @@ const CardStudy = () => {
             </label>
             <select value={genLinkTestId} onChange={e => setGenLinkTestId(e.target.value)} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-xl px-3 py-2 text-sm text-[var(--text-main)] outline-none focus:border-violet-500">
               <option value="">—</option>
-              {realTests.map(ex => <option key={ex.id} value={ex.id}>{ex.title} ({ex.date})</option>)}
+              {realTests.map(ex => <option key={ex.id} value={ex.id}>{ex.title}{ex.date ? ` (${ex.date})` : ''}</option>)}
             </select>
           </div>
         </div>
@@ -2357,7 +2357,7 @@ const CardStudy = () => {
     }
 
     const linkedExamDate = currentCardDeck?.testId
-      ? tests.find(ex => ex.id === currentCardDeck.testId && ex.date >= todayStr)?.date
+      ? tests.find(ex => ex.id === currentCardDeck.testId && Boolean(ex.date) && ex.date! >= todayStr)?.date
       : undefined;
     const intervals = currentCard
       ? previewFSRSIntervals(currentCard, settings.language, { targetRetention: settings.targetRetention ?? 0.90, examDate: linkedExamDate })

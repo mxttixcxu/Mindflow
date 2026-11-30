@@ -186,7 +186,7 @@ const CommandPalette: React.FC = () => {
         id: `exam-${ex.id}`,
         group: isIt ? 'Esami' : 'Exams',
         label: ex.title,
-        subtitle: `${ex.date}${ex.subject ? ` · ${ex.subject}` : ''}`,
+        subtitle: [ex.date || (isIt ? 'Data TBD' : 'TBD'), ex.subject].filter(Boolean).join(' · '),
         icon: <BookOpen size={15} className="text-rose-400" />,
         keywords: ex.subject || '',
         run: () => navigate('/overview'),
@@ -199,7 +199,7 @@ const CommandPalette: React.FC = () => {
         id: `proj-${p.id}`,
         group: isIt ? 'Progetti' : 'Projects',
         label: p.title,
-        subtitle: p.deadline,
+        subtitle: p.deadline || (isIt ? 'Nessuna scadenza' : 'No deadline'),
         icon: <BookOpen size={15} className="text-blue-400" />,
         run: () => navigate('/overview'),
       });

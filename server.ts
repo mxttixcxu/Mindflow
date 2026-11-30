@@ -159,7 +159,7 @@ function formatLocalDate(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-function buildUpcomingCalendarReference(referenceDateStr?: string): string {
+function buildUpcomingCalendarReference(referenceDateStr?: string, horizonDays = 60): string {
   let baseDate: Date;
   if (referenceDateStr && /^\d{4}-\d{2}-\d{2}$/.test(referenceDateStr)) {
     const [y, m, day] = referenceDateStr.split('-').map(Number);
@@ -169,13 +169,26 @@ function buildUpcomingCalendarReference(referenceDateStr?: string): string {
   }
 
   const lines: string[] = [];
-  for (let i = 0; i <= 14; i++) {
+  const compactTail: string[] = [];
+  for (let i = 0; i <= horizonDays; i++) {
     const d = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate() + i);
     const iso = formatLocalDate(d);
-    const en = d.toLocaleDateString('en-US', { weekday: 'long' });
-    const it = d.toLocaleDateString('it-IT', { weekday: 'long' });
-    const label = i === 0 ? ' (Today / Oggi)' : i === 1 ? ' (Tomorrow / Domani)' : i === 2 ? ' (Day after tomorrow / Dopodomani)' : '';
-    lines.push(`- ${iso}: ${it} / ${en}${label}`);
+    if (i <= 14) {
+      const en = d.toLocaleDateString('en-US', { weekday: 'long' });
+      const it = d.toLocaleDateString('it-IT', { weekday: 'long' });
+      const label = i === 0 ? ' (Today / Oggi)' : i === 1 ? ' (Tomorrow / Domani)' : i === 2 ? ' (Day after tomorrow / Dopodomani)' : '';
+      lines.push(`- ${iso}: ${it} / ${en}${label}`);
+    } else {
+      const itShort = d.toLocaleDateString('it-IT', { weekday: 'short' });
+      const enShort = d.toLocaleDateString('en-US', { weekday: 'short' });
+      compactTail.push(`${iso}(${itShort}/${enShort})`);
+    }
+  }
+  if (compactTail.length > 0) {
+    lines.push('Upcoming days (days 15-60):');
+    for (let i = 0; i < compactTail.length; i += 7) {
+      lines.push('  ' + compactTail.slice(i, i + 7).join(' | '));
+    }
   }
   return lines.join('\n');
 }
@@ -1316,6 +1329,64 @@ Student Answers: ${JSON.stringify(answers)}`;
       ? localDate
       : formatLocalDate(new Date());
 
+    const openTasksRaw = Array.isArray(contextData?.tasks)
+      ? contextData.tasks
+          .filter((t: any) => t && !t.completed)
+          .sort((a: any, b: any) => String(a.date || '9999-99-99').localeCompare(String(b.date || '9999-99-99')))
+      : [];
+
+    const realTestsRaw = Array.isArray(contextData?.tests)
+      ? contextData.tests
+          .filter((t: any) => t && t.type !== 'simulation')
+          .sort((a: any, b: any) => String(a.date || '9999-99-99').localeCompare(String(b.date || '9999-99-99')))
+      : [];
+
+    const plannedSessionsRaw = Array.isArray(contextData?.sessions)
+      ? contextData.sessions
+          .filter((s: any) => s && !s.completed && s.date)
+          .sort((a: any, b: any) => String(a.date || '9999-99-99').localeCompare(String(b.date || '9999-99-99')))
+      : [];
+
+    const recentMissedTopics = Array.isArray(contextData?.quizAttempts)
+      ? Array.from(
+          new Set(
+            contextData.quizAttempts
+              .slice(0, 8)
+              .flatMap((a: any) => (Array.isArray(a?.missedTopics) ? a.missedTopics : []))
+              .map((m: any) => String(m || '').trim())
+              .filter(Boolean)
+          )
+        ).slice(0, 14)
+      : [];
+
+    // Compute per-day load summary so the AI sees busy vs free days at a glance
+    const dailyLoadMap: Record<string, { tasks: number; exams: number; plannedMinutes: number }> = {};
+    const touchDay = (dateStr?: string) => {
+      if (!dateStr || typeof dateStr !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null;
+      if (!dailyLoadMap[dateStr]) dailyLoadMap[dateStr] = { tasks: 0, exams: 0, plannedMinutes: 0 };
+      return dailyLoadMap[dateStr];
+    };
+    openTasksRaw.forEach((t: any) => {
+      const slot = touchDay(t.date);
+      if (slot) slot.tasks += 1;
+    });
+    realTestsRaw.forEach((t: any) => {
+      const slot = touchDay(t.date);
+      if (slot) slot.exams += 1;
+    });
+    plannedSessionsRaw.forEach((s: any) => {
+      const slot = touchDay(s.date);
+      if (slot) slot.plannedMinutes += Number(s.durationMinutes) || 25;
+    });
+    const dailyLoad = Object.entries(dailyLoadMap)
+      .filter(([d]) => d >= today)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .slice(0, 35)
+      .reduce<Record<string, { tasks: number; exams: number; plannedMinutes: number }>>((acc, [k, v]) => {
+        acc[k] = v;
+        return acc;
+      }, {});
+
     const compactContext = contextData
       ? {
           currentDate: today,
@@ -1330,23 +1401,42 @@ Student Answers: ${JSON.stringify(answers)}`;
               }
             : undefined,
           flashcards: contextData.decksSummary || undefined,
-          tasks: Array.isArray(contextData.tasks)
-            ? contextData.tasks.filter((t: any) => !t.completed).slice(0, 25).map((t: any) => ({
-                title: t.title,
-                date: t.date,
-                priority: t.priority,
-              }))
-            : [],
-          tests: Array.isArray(contextData.tests)
-            ? contextData.tests.slice(0, 15).map((t: any) => ({
-                title: t.title,
-                date: t.date,
-                subject: t.subject,
-                grade: t.grade,
-              }))
-            : [],
+          recentMissedTopics: recentMissedTopics.length > 0 ? recentMissedTopics : undefined,
+          dailyLoad: Object.keys(dailyLoad).length > 0 ? dailyLoad : undefined,
+          tasks: openTasksRaw.slice(0, 45).map((t: any) => ({
+            id: t.id,
+            title: t.title,
+            date: t.date,
+            overdue: Boolean(t.date && t.date < today),
+            priority: t.priority || 'medium',
+            ...(t.testId ? { testId: t.testId } : {}),
+          })),
+          plannedSessions: plannedSessionsRaw.slice(0, 25).map((s: any) => ({
+            id: s.id,
+            title: s.title,
+            date: s.date,
+            durationMinutes: s.durationMinutes,
+            ...(s.testId ? { testId: s.testId } : {}),
+          })),
+          tests: realTestsRaw.slice(0, 15).map((t: any) => {
+            const syllabus = Array.isArray(t.syllabus) ? t.syllabus : [];
+            const syllabusRed = syllabus.filter((tp: any) => tp.confidence === 'red').map((tp: any) => tp.title).slice(0, 12);
+            const syllabusAmber = syllabus.filter((tp: any) => tp.confidence === 'amber').map((tp: any) => tp.title).slice(0, 12);
+            return {
+              id: t.id,
+              title: t.title,
+              date: t.date,
+              subject: t.subject,
+              cfu: t.cfu,
+              readiness: t.readiness,
+              grade: t.grade,
+              ...(syllabusRed.length > 0 ? { syllabusRed } : {}),
+              ...(syllabusAmber.length > 0 ? { syllabusAmber } : {}),
+            };
+          }),
           projects: Array.isArray(contextData.projects)
             ? contextData.projects.filter((p: any) => !p.completed).slice(0, 10).map((p: any) => ({
+                id: p.id,
                 title: p.title,
                 deadline: p.deadline,
               }))
@@ -1399,16 +1489,18 @@ Student Answers: ${JSON.stringify(answers)}`;
       (Array.isArray(currentAttachments) && currentAttachments.length > 0) ||
       optimizedHistory.some((h: any) => h.parts.some((p: any) => p.inlineData || p.fileData || (p.text && p.text.startsWith('[FILE'))));
 
-    const calendarRef = buildUpcomingCalendarReference(today);
+    const calendarRef = buildUpcomingCalendarReference(today, 60);
 
     let systemInstruction = `Role: Senior Academic Tutor & Operational Study Planner for MindFlow. Language: ${responseLang}. Be clear, direct, structured, and fast to read. Use Markdown & Mermaid for diagrams.
 Context: ${JSON.stringify(compactContext)}
 
-ADAPTIVE COACHING RULES:
-- Use the student's Study DNA (chronotype, burnoutRisk, energy, memoryHealth) and flashcards summary when giving study advice or building schedules! If burnoutRisk is High/Critical, recommend shorter active-recall blocks and recovery breaks instead of cramming.
+ADAPTIVE COACHING & CALENDAR INTELLIGENCE RULES:
+- Use the student's Study DNA (chronotype, burnoutRisk, energy, memoryHealth), flashcards summary, exam Syllabus weak topics (\`syllabusRed\` = urgent weak spots, \`syllabusAmber\` = partial mastery), and \`recentMissedTopics\` from past exam simulations when advising or building study schedules!
+- Inspect \`dailyLoad\` before scheduling: avoid overloading days that already have many tasks, exams, or heavy planned minutes; distribute study evenly across lighter/free days!
+- If burnoutRisk is High/Critical, recommend shorter active-recall blocks and recovery breaks instead of cramming.
 - When answering from attached PDFs/documents, cite exact sections or page numbers like [p. 14] whenever possible.
 
-REFERENCE CALENDAR (Use these EXACT YYYY-MM-DD dates when scheduling):
+REFERENCE CALENDAR (Use these EXACT YYYY-MM-DD dates when scheduling — 60-day horizon):
 ${calendarRef}
 
 CRITICAL MERMAID RULES:
@@ -1423,29 +1515,41 @@ When asked to test, quiz, or examine the user on a topic or subject:
 - Dynamically formulate all the questions necessary to evaluate every single core concept, definition, theorem, mechanism, and edge case of that topic.
 
 OPERATIONAL QUICK ACTIONS (mindflow-actions):
-Whenever the user asks you to add tasks, schedule activities, create a study/revision plan, add an exam/test, create a project, or schedule focus sessions:
-1. First write a clear, helpful response explaining your suggested plan.
-2. At the very end of your response, include ONE fenced JSON block tagged \`mindflow-actions\` so the user can approve and add everything to MindFlow with one click:
+Whenever the user asks you to add tasks, schedule activities, create a study/revision calendar, reschedule/move/rebalance existing tasks or sessions, recover overdue tasks, add an exam/test, create a project, or schedule focus sessions:
+1. First write a clear, helpful response explaining your suggested day-by-day plan or rescheduling rationale.
+2. At the very end of your response, include ONE fenced JSON block tagged \`mindflow-actions\` so the user can review, edit, and approve everything in MindFlow with one click:
 \`\`\`mindflow-actions
 {
   "summary": "Short title of the action plan",
   "tasks": [
-    { "title": "Actionable task", "date": "YYYY-MM-DD", "priority": "high" }
+    { "title": "Actionable task", "date": "YYYY-MM-DD", "priority": "high", "testId": "optional exact exam id from context.tests" }
+  ],
+  "sessions": [
+    { "title": "Focused revision block", "date": "YYYY-MM-DD", "durationMinutes": 45, "method": "Active Recall", "testId": "optional exact exam id from context.tests" }
+  ],
+  "rescheduleTasks": [
+    { "taskId": "exact id from context.tasks", "newDate": "YYYY-MM-DD", "newTitle": "optional", "newPriority": "optional low|medium|high", "reason": "short reason" }
+  ],
+  "rescheduleSessions": [
+    { "sessionId": "exact id from context.plannedSessions", "newDate": "YYYY-MM-DD", "newDurationMinutes": 45, "reason": "short reason" }
+  ],
+  "deleteTasks": [
+    { "taskId": "exact id from context.tasks", "reason": "short reason" }
   ],
   "tests": [
     { "title": "Exam title", "subject": "Subject", "date": "YYYY-MM-DD", "cfu": 6 }
   ],
   "projects": [
     { "title": "Project title", "deadline": "YYYY-MM-DD", "subtasks": ["Step 1", "Step 2"] }
-  ],
-  "sessions": [
-    { "title": "Focused revision block", "date": "YYYY-MM-DD", "durationMinutes": 30, "method": "Feynman" }
   ]
 }
 \`\`\`
 Rules for \`mindflow-actions\`:
-- ONLY include this block when the user explicitly asks to create, schedule, plan, or add tasks/exams/projects/sessions.
-- Omit empty arrays or leave them as []. Use exact YYYY-MM-DD dates from the Reference Calendar above. Priority must be "low", "medium", or "high". Output strictly valid JSON inside the block.`;
+- ONLY include this block when the user explicitly asks to create, schedule, plan, reschedule, move, rebalance, recover, or delete tasks/exams/projects/sessions.
+- When scheduling tasks or focus sessions for an existing exam in \`context.tests\`, ALWAYS include that exam's exact \`id\` in \`testId\` so MindFlow links them automatically.
+- For \`rescheduleTasks\`, \`rescheduleSessions\`, and \`deleteTasks\`, ALWAYS copy the EXACT \`id\` from \`context.tasks\` or \`context.plannedSessions\`. NEVER invent fake IDs. Only include \`deleteTasks\` if the user explicitly asks to remove/cancel existing tasks.
+- When building a multi-day study calendar, prefer creating concrete \`tasks\` (and optional \`sessions\` for timed deep-focus blocks) spread cleanly across exact \`YYYY-MM-DD\` dates from the Reference Calendar above, respecting \`dailyLoad\`.
+- Omit empty arrays or leave them as []. Priority must be "low", "medium", or "high". Output strictly valid JSON inside the block.`;
 
     if (hasAttachments) {
       systemInstruction += `\n\nTASK: The user has provided document(s). Answer their questions based PRIMARILY on these documents. Cite sections/page numbers if applicable. If the answer is not in the documents, state that clearly.`;

@@ -6,16 +6,16 @@ import { useNavigate } from 'react-router-dom';
 import {
   CheckCircle, Circle, Clock, PlayCircle, Plus, Flag, MoreHorizontal, Edit2, Trash2, X, Check,
   Filter, CalendarClock, ArrowRight, RefreshCw, CalendarDays, GripVertical, Calendar, Search,
-  ChevronUp, ChevronDown, BookOpen, FolderKanban
+  ChevronUp, ChevronDown, GraduationCap, FolderKanban
 } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
-import { Task } from '../types';
+import { Task, Test } from '../types';
 
 const Tasks = () => {
   const {
     tasks, tests, projects, sessions,
     toggleTaskComplete, addTask, deleteTask, clearCompletedTasks,
-    updateTaskTitle, updateTaskPriority, updateTaskDate, batchUpdateTasks,
+    updateTaskPriority, updateTaskDate, batchUpdateTasks,
     updateSession, reorderTasks, settings, t
   } = useStudy();
   const { confirmDialog, showToast } = useUI();
@@ -60,11 +60,37 @@ const Tasks = () => {
   const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
+  const [editDate, setEditDate] = useState('');
+  const [editPriority, setEditPriority] = useState<'low' | 'medium' | 'high'>('medium');
+  const [editTestId, setEditTestId] = useState('');
+  const [editProjectId, setEditProjectId] = useState('');
   const [draggedTaskId, setDraggedTaskId] = useState<string | null>(null);
 
   const realTests = useMemo(() => tests.filter(ex => ex.type !== 'simulation'), [tests]);
   const testMap = useMemo(() => new Map(realTests.map(ex => [ex.id, ex])), [realTests]);
   const projectMap = useMemo(() => new Map(projects.map(p => [p.id, p])), [projects]);
+
+  const activeTests = useMemo(() => realTests.filter(ex => {
+    const isGraded = (ex.grade !== undefined && ex.grade !== null && !isNaN(ex.grade)) || Boolean(ex.cumLaude);
+    const isPast = Boolean(ex.date && normalizeDate(ex.date) < today);
+    return !isGraded && !isPast;
+  }), [realTests, today]);
+  const activeTestIds = useMemo(() => new Set(activeTests.map(ex => ex.id)), [activeTests]);
+
+  const activeProjects = useMemo(() => projects.filter(p => {
+    if (p.completed) return false;
+    if (p.deadline && normalizeDate(p.deadline) < today) return false;
+    return true;
+  }), [projects, today]);
+  const activeProjectIds = useMemo(() => new Set(activeProjects.map(p => p.id)), [activeProjects]);
+
+  const formatExamLabel = (ex: Test) => {
+    const subj = ex.subject?.trim();
+    if (subj && subj.toLowerCase() !== 'general' && subj.toLowerCase() !== ex.title.trim().toLowerCase()) {
+      return `${ex.title} · ${subj}`;
+    }
+    return ex.title;
+  };
 
   const matchesActiveFilters = (task: Task) => {
     const q = searchQuery.trim().toLowerCase();
@@ -204,9 +230,34 @@ const Tasks = () => {
     });
   };
 
+  const startEditingTask = (task: Task) => {
+    setEditingTaskId(task.id);
+    setEditTitle(task.title);
+    setEditDate(task.date && task.date !== 'null' ? normalizeDate(task.date) : today);
+    setEditPriority(task.priority || 'medium');
+    setEditTestId(task.testId || '');
+    setEditProjectId(task.projectId || '');
+    setActiveMenuId(null);
+  };
+
   const handleEditSave = () => {
-    if (editingTaskId && editTitle.trim()) updateTaskTitle(editingTaskId, editTitle.trim());
+    if (editingTaskId && editTitle.trim()) {
+      batchUpdateTasks([{
+        id: editingTaskId,
+        changes: {
+          title: editTitle.trim(),
+          date: editDate ? normalizeDate(editDate) : today,
+          priority: editPriority,
+          testId: editTestId || undefined,
+          projectId: editProjectId || undefined,
+        }
+      }]);
+    }
     setEditingTaskId(null);
+  };
+
+  const updateTaskSubject = (taskId: string, testId: string) => {
+    batchUpdateTasks([{ id: taskId, changes: { testId: testId || undefined } }]);
   };
 
   // Drag & Drop + Mobile Reorder (ONLY enabled when unfiltered!)
@@ -276,23 +327,88 @@ const Tasks = () => {
     return (
       <div
         key={task.id}
-        draggable={!isUpcoming && isDragEnabled}
-        onDragStart={!isUpcoming ? (e) => handleDragStart(e, task.id) : undefined}
+        draggable={!isUpcoming && isDragEnabled && editingTaskId !== task.id}
+        onDragStart={!isUpcoming && editingTaskId !== task.id ? (e) => handleDragStart(e, task.id) : undefined}
         onDragOver={!isUpcoming ? handleDragOver : undefined}
         onDrop={!isUpcoming ? (e) => handleDrop(e, task.id) : undefined}
-        className={`group flex items-center justify-between p-3 bg-[var(--bg-card)] rounded-xl border border-[var(--border)] hover:border-[var(--text-muted)] transition-all shadow-sm relative ${!isUpcoming && isDragEnabled ? 'cursor-move' : ''} ${isBeingDragged ? 'opacity-50 border-dashed border-violet-500' : ''}`}
+        className={`group flex items-center justify-between p-3 bg-[var(--bg-card)] rounded-xl border border-[var(--border)] hover:border-[var(--text-muted)] transition-all shadow-sm relative ${!isUpcoming && isDragEnabled && editingTaskId !== task.id ? 'cursor-move' : ''} ${isBeingDragged ? 'opacity-50 border-dashed border-violet-500' : ''}`}
       >
         {editingTaskId === task.id ? (
-          <div className="flex items-center gap-2 w-full">
-            <input
-              autoFocus
-              value={editTitle}
-              onChange={(e) => setEditTitle(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && handleEditSave()}
-              className="flex-1 bg-[var(--bg-input)] text-sm px-3 py-2 rounded-lg border border-violet-500 outline-none text-[var(--text-main)]"
-            />
-            <button onClick={handleEditSave} className="text-emerald-500 hover:bg-[var(--bg-input)] p-2 rounded"><Check size={16} /></button>
-            <button onClick={() => setEditingTaskId(null)} className="text-rose-500 hover:bg-[var(--bg-input)] p-2 rounded"><X size={16} /></button>
+          <div className="w-full space-y-2.5" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center gap-2 w-full">
+              <input
+                autoFocus
+                value={editTitle}
+                onChange={(e) => setEditTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleEditSave();
+                  if (e.key === 'Escape') setEditingTaskId(null);
+                }}
+                className="flex-1 min-w-0 bg-[var(--bg-input)] text-sm px-3 py-2 rounded-lg border border-violet-500 outline-none text-[var(--text-main)]"
+              />
+              <button type="button" onClick={handleEditSave} className="text-emerald-500 hover:bg-[var(--bg-input)] p-2 rounded-lg" title={t('common.save')}><Check size={16} /></button>
+              <button type="button" onClick={() => setEditingTaskId(null)} className="text-rose-500 hover:bg-[var(--bg-input)] p-2 rounded-lg" title={t('common.cancel')}><X size={16} /></button>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[var(--border)]/60">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <input
+                  type="date"
+                  value={editDate}
+                  onChange={(e) => e.target.value && setEditDate(e.target.value)}
+                  className="text-[11px] font-mono bg-[var(--bg-input)] border border-[var(--border)] rounded-lg px-2 py-1 text-[var(--text-main)] focus:border-violet-500 outline-none max-w-[132px]"
+                />
+                {(activeTests.length > 0 || (editTestId && testMap.has(editTestId))) && (
+                  <select
+                    value={editTestId}
+                    onChange={(e) => setEditTestId(e.target.value)}
+                    className="text-[11px] bg-[var(--bg-input)] border border-[var(--border)] rounded-lg px-2 py-1 text-[var(--text-main)] focus:border-violet-500 outline-none max-w-[175px]"
+                  >
+                    <option value="">🎓 {isIt ? 'Nessuna materia' : 'No subject'}</option>
+                    {editTestId && !activeTestIds.has(editTestId) && testMap.get(editTestId) && (
+                      <option value={editTestId}>
+                        {formatExamLabel(testMap.get(editTestId)!)} ({isIt ? 'passato' : 'past'})
+                      </option>
+                    )}
+                    {activeTests.map(ex => (
+                      <option key={ex.id} value={ex.id}>{formatExamLabel(ex)}</option>
+                    ))}
+                  </select>
+                )}
+                {(activeProjects.length > 0 || (editProjectId && projectMap.has(editProjectId))) && (
+                  <select
+                    value={editProjectId}
+                    onChange={(e) => setEditProjectId(e.target.value)}
+                    className="text-[11px] bg-[var(--bg-input)] border border-[var(--border)] rounded-lg px-2 py-1 text-[var(--text-main)] focus:border-violet-500 outline-none max-w-[160px]"
+                  >
+                    <option value="">📁 {isIt ? 'Nessun progetto' : 'No project'}</option>
+                    {editProjectId && !activeProjectIds.has(editProjectId) && projectMap.get(editProjectId) && (
+                      <option value={editProjectId}>
+                        {projectMap.get(editProjectId)!.title} ({isIt ? 'passato' : 'past'})
+                      </option>
+                    )}
+                    {activeProjects.map(p => (
+                      <option key={p.id} value={p.id}>{p.title}</option>
+                    ))}
+                  </select>
+                )}
+              </div>
+              <div className="flex items-center gap-1 bg-[var(--bg-input)] p-0.5 rounded-lg border border-[var(--border)]">
+                {(['low', 'medium', 'high'] as const).map(p => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => setEditPriority(p)}
+                    className={`text-[9px] px-2 py-0.5 rounded uppercase font-bold transition-colors ${
+                      editPriority === p
+                        ? `${priorityColors[p]} border`
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-main)] border border-transparent'
+                    }`}
+                  >
+                    {t(`tasks.priority.${p}`)}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
         ) : (
           <>
@@ -311,22 +427,54 @@ const Tasks = () => {
                 <span className={`block font-medium text-sm break-words sm:truncate transition-all ${task.completed ? 'line-through text-[var(--text-muted)]' : 'text-[var(--text-main)]'}`}>
                   {task.title}
                 </span>
-                {(linkedExam || linkedProject) && (
-                  <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
-                    {linkedExam && (
-                      <button
-                        type="button"
-                        onClick={() => navigate('/overview')}
-                        className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-400 border border-rose-500/20 hover:bg-rose-500/20"
+                {((activeTests.length > 0 || linkedExam) && (linkedExam || !task.completed) || linkedProject) && (
+                  <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                    {(activeTests.length > 0 || linkedExam) && (linkedExam || !task.completed) && (
+                      <div
+                        className="relative inline-flex items-center"
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onClick={(e) => e.stopPropagation()}
                       >
-                        <BookOpen size={9} /> {linkedExam.title}
-                      </button>
+                        <GraduationCap
+                          size={10}
+                          className={`pointer-events-none absolute left-1.5 ${linkedExam ? 'text-rose-500' : 'text-[var(--text-muted)]'}`}
+                        />
+                        <select
+                          value={task.testId || ''}
+                          onChange={(e) => updateTaskSubject(task.id, e.target.value)}
+                          aria-label={isIt ? 'Materia associata' : 'Linked subject'}
+                          title={isIt ? 'Associa o cambia materia/esame' : 'Assign or change subject/exam'}
+                          className={`appearance-none cursor-pointer text-[10px] pl-5 pr-4 py-0.5 rounded-md outline-none max-w-[180px] truncate transition-colors ${
+                            linkedExam
+                              ? 'font-medium bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/25 hover:bg-rose-500/20'
+                              : 'border border-dashed border-[var(--border)] text-[var(--text-muted)] hover:text-rose-500 hover:border-rose-500/40 bg-transparent hover:bg-rose-500/5 opacity-75 md:opacity-55 md:group-hover:opacity-100'
+                          }`}
+                        >
+                          <option value="">
+                            {linkedExam
+                              ? (isIt ? '— Nessuna materia' : '— No subject')
+                              : (isIt ? '+ Materia' : '+ Subject')}
+                          </option>
+                          {linkedExam && !activeTestIds.has(linkedExam.id) && (
+                            <option value={linkedExam.id}>
+                              {formatExamLabel(linkedExam)} ({isIt ? 'passato' : 'past'})
+                            </option>
+                          )}
+                          {activeTests.map(ex => (
+                            <option key={ex.id} value={ex.id}>{formatExamLabel(ex)}</option>
+                          ))}
+                        </select>
+                        <ChevronDown
+                          size={9}
+                          className={`pointer-events-none absolute right-1 ${linkedExam ? 'text-rose-500/70' : 'text-[var(--text-muted)]/70'}`}
+                        />
+                      </div>
                     )}
                     {linkedProject && (
                       <button
                         type="button"
                         onClick={() => navigate('/overview')}
-                        className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-violet-500/10 text-violet-400 border border-violet-500/20 hover:bg-violet-500/20"
+                        className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-violet-500/10 text-violet-500 dark:text-violet-400 border border-violet-500/20 hover:bg-violet-500/20"
                       >
                         <FolderKanban size={9} /> {linkedProject.title}
                       </button>
@@ -417,8 +565,8 @@ const Tasks = () => {
                 <MoreHorizontal size={16} />
                 {activeMenuId === task.id && (
                   <div className="absolute right-0 top-8 bg-[var(--bg-card)] border border-[var(--border)] rounded-lg shadow-xl z-20 w-36 overflow-hidden animate-fade-in">
-                    <button onClick={() => { setEditingTaskId(task.id); setEditTitle(task.title); setActiveMenuId(null); }} className="w-full text-left px-3.5 py-2 text-xs text-[var(--text-main)] hover:bg-[var(--bg-hover)] flex items-center gap-2">
-                      <Edit2 size={12} /> {t('common.rename')}
+                    <button onClick={() => startEditingTask(task)} className="w-full text-left px-3.5 py-2 text-xs text-[var(--text-main)] hover:bg-[var(--bg-hover)] flex items-center gap-2">
+                      <Edit2 size={12} /> {t('common.edit')}
                     </button>
                     <button onClick={() => handleDeleteWithUndo(task)} className="w-full text-left px-3.5 py-2 text-xs hover:bg-[var(--bg-hover)] text-rose-500 flex items-center gap-2">
                       <Trash2 size={12} /> {t('common.delete')}
@@ -590,17 +738,17 @@ const Tasks = () => {
                 </button>
               ))}
 
-              {(realTests.length > 0 || projects.length > 0) && (
+              {(activeTests.length > 0 || activeProjects.length > 0) && (
                 <select
                   value={scopeFilter}
                   onChange={e => setScopeFilter(e.target.value)}
                   className="px-2.5 py-1.5 rounded-lg text-xs bg-[var(--bg-card)] border border-[var(--border)] text-[var(--text-main)] outline-none focus:border-violet-500 max-w-[160px]"
                 >
                   <option value="all">{isIt ? 'Tutte materie/progetti' : 'All exams/projects'}</option>
-                  {realTests.map(ex => (
-                    <option key={ex.id} value={`test:${ex.id}`}>🎓 {ex.title}</option>
+                  {activeTests.map(ex => (
+                    <option key={ex.id} value={`test:${ex.id}`}>🎓 {formatExamLabel(ex)}</option>
                   ))}
-                  {projects.map(p => (
+                  {activeProjects.map(p => (
                     <option key={p.id} value={`proj:${p.id}`}>📁 {p.title}</option>
                   ))}
                 </select>
@@ -682,25 +830,25 @@ const Tasks = () => {
                   className="text-[11px] font-mono bg-[var(--bg-input)] border border-[var(--border)] rounded-lg px-2 py-1 text-[var(--text-main)] focus:border-violet-500 outline-none max-w-[130px]"
                 />
 
-                {realTests.length > 0 && (
+                {activeTests.length > 0 && (
                   <select
                     value={newTaskTestId}
                     onChange={e => setNewTaskTestId(e.target.value)}
-                    className="text-[11px] bg-[var(--bg-input)] border border-[var(--border)] rounded-lg px-2 py-1 text-[var(--text-muted)] focus:border-violet-500 outline-none max-w-[135px]"
+                    className="text-[11px] bg-[var(--bg-input)] border border-[var(--border)] rounded-lg px-2 py-1 text-[var(--text-muted)] focus:border-violet-500 outline-none max-w-[155px]"
                   >
-                    <option value="">🎓 {isIt ? 'Esame...' : 'Exam...'}</option>
-                    {realTests.map(ex => <option key={ex.id} value={ex.id}>{ex.title}</option>)}
+                    <option value="">🎓 {isIt ? 'Materia / Esame...' : 'Subject / Exam...'}</option>
+                    {activeTests.map(ex => <option key={ex.id} value={ex.id}>{formatExamLabel(ex)}</option>)}
                   </select>
                 )}
 
-                {projects.length > 0 && (
+                {activeProjects.length > 0 && (
                   <select
                     value={newTaskProjectId}
                     onChange={e => setNewTaskProjectId(e.target.value)}
                     className="text-[11px] bg-[var(--bg-input)] border border-[var(--border)] rounded-lg px-2 py-1 text-[var(--text-muted)] focus:border-violet-500 outline-none max-w-[135px]"
                   >
                     <option value="">📁 {isIt ? 'Progetto...' : 'Project...'}</option>
-                    {projects.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
+                    {activeProjects.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
                   </select>
                 )}
               </div>

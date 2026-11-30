@@ -2,6 +2,7 @@ export interface CoachActionTask {
   title: string;
   date?: string;
   priority?: 'low' | 'medium' | 'high';
+  testId?: string;
 }
 
 export interface CoachActionTest {
@@ -22,6 +23,27 @@ export interface CoachActionSession {
   date?: string;
   durationMinutes?: number;
   method?: string;
+  testId?: string;
+}
+
+export interface CoachActionRescheduleTask {
+  taskId: string;
+  newDate?: string;
+  newTitle?: string;
+  newPriority?: 'low' | 'medium' | 'high';
+  reason?: string;
+}
+
+export interface CoachActionRescheduleSession {
+  sessionId: string;
+  newDate?: string;
+  newDurationMinutes?: number;
+  reason?: string;
+}
+
+export interface CoachActionDeleteTask {
+  taskId: string;
+  reason?: string;
 }
 
 export interface CoachActionPlan {
@@ -30,6 +52,9 @@ export interface CoachActionPlan {
   tests?: CoachActionTest[];
   projects?: CoachActionProject[];
   sessions?: CoachActionSession[];
+  rescheduleTasks?: CoachActionRescheduleTask[];
+  rescheduleSessions?: CoachActionRescheduleSession[];
+  deleteTasks?: CoachActionDeleteTask[];
 }
 
 export interface ParsedCoachMessage {
@@ -73,6 +98,7 @@ export function extractCoachActions(text: string): ParsedCoachMessage {
               priority: ['low', 'medium', 'high'].includes(String(t.priority).toLowerCase())
                 ? (String(t.priority).toLowerCase() as 'low' | 'medium' | 'high')
                 : 'medium',
+              testId: typeof t.testId === 'string' && t.testId.trim() ? t.testId.trim() : undefined,
             }))
         : [];
       const tests: CoachActionTest[] = Array.isArray(parsed.tests)
@@ -106,10 +132,53 @@ export function extractCoachActions(text: string): ParsedCoachMessage {
               date: typeof s.date === 'string' ? s.date : undefined,
               durationMinutes: Number(s.durationMinutes) > 0 ? Math.min(180, Number(s.durationMinutes)) : 25,
               method: typeof s.method === 'string' && s.method.trim() ? s.method.trim() : 'Pomodoro',
+              testId: typeof s.testId === 'string' && s.testId.trim() ? s.testId.trim() : undefined,
             }))
         : [];
+      const rescheduleTasks: CoachActionRescheduleTask[] = Array.isArray(parsed.rescheduleTasks)
+        ? parsed.rescheduleTasks
+            .map((r: any) => {
+              const taskId = String(r?.taskId || r?.id || '').trim();
+              const newDate = typeof (r?.newDate || r?.date) === 'string' ? String(r.newDate || r.date).trim() : undefined;
+              const newTitle = typeof (r?.newTitle || r?.title) === 'string' ? String(r.newTitle || r.title).trim() : undefined;
+              const rawPrio = String(r?.newPriority || r?.priority || '').toLowerCase();
+              const newPriority = ['low', 'medium', 'high'].includes(rawPrio)
+                ? (rawPrio as 'low' | 'medium' | 'high')
+                : undefined;
+              const reason = typeof r?.reason === 'string' && r.reason.trim() ? r.reason.trim() : undefined;
+              return { taskId, newDate, newTitle, newPriority, reason };
+            })
+            .filter((r: CoachActionRescheduleTask) => Boolean(r.taskId && (r.newDate || r.newTitle || r.newPriority)))
+        : [];
+      const rescheduleSessions: CoachActionRescheduleSession[] = Array.isArray(parsed.rescheduleSessions)
+        ? parsed.rescheduleSessions
+            .map((r: any) => {
+              const sessionId = String(r?.sessionId || r?.id || '').trim();
+              const newDate = typeof (r?.newDate || r?.date) === 'string' ? String(r.newDate || r.date).trim() : undefined;
+              const rawDur = Number(r?.newDurationMinutes ?? r?.durationMinutes);
+              const newDurationMinutes = rawDur > 0 ? Math.min(180, Math.round(rawDur)) : undefined;
+              const reason = typeof r?.reason === 'string' && r.reason.trim() ? r.reason.trim() : undefined;
+              return { sessionId, newDate, newDurationMinutes, reason };
+            })
+            .filter((r: CoachActionRescheduleSession) => Boolean(r.sessionId && (r.newDate || r.newDurationMinutes)))
+        : [];
+      const deleteTasks: CoachActionDeleteTask[] = Array.isArray(parsed.deleteTasks)
+        ? parsed.deleteTasks
+            .map((d: any) => ({
+              taskId: String(typeof d === 'string' ? d : (d?.taskId || d?.id || '')).trim(),
+              reason: typeof d?.reason === 'string' && d.reason.trim() ? d.reason.trim() : undefined,
+            }))
+            .filter((d: CoachActionDeleteTask) => Boolean(d.taskId))
+        : [];
 
-      const hasItems = tasks.length > 0 || tests.length > 0 || projects.length > 0 || sessions.length > 0;
+      const hasItems =
+        tasks.length > 0 ||
+        tests.length > 0 ||
+        projects.length > 0 ||
+        sessions.length > 0 ||
+        rescheduleTasks.length > 0 ||
+        rescheduleSessions.length > 0 ||
+        deleteTasks.length > 0;
       return {
         cleanText,
         actionPlan: hasItems
@@ -119,6 +188,9 @@ export function extractCoachActions(text: string): ParsedCoachMessage {
               tests,
               projects,
               sessions,
+              rescheduleTasks,
+              rescheduleSessions,
+              deleteTasks,
             }
           : null,
         isStreamingActions: false,

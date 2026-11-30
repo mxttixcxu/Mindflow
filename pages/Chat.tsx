@@ -15,7 +15,8 @@ import {
   Send, Bot, User, Hexagon, BookOpen, Paperclip, X, FileText, Image as ImageIcon,
   Network, AlertCircle, Code, Copy, Check, Youtube, Loader2, MessageSquarePlus,
   Trash2, Edit2, PanelLeft, Timer, ArrowDown, FileSearch, FileQuestion, Focus,
-  Wand2, Sparkles, Layers, FolderArchive, Square, Download, Printer, Microscope
+  Wand2, Sparkles, Layers, FolderArchive, Square, Download, Printer, Microscope,
+  Calendar, RefreshCw, Target, ChevronDown
 } from 'lucide-react';
 import { Attachment, ChatMessage, FlashcardDeck, VaultDocument } from '../types';
 import RichText from '../components/RichText';
@@ -177,7 +178,7 @@ const Chat = () => {
     vaultDocuments,
     addVaultDocument,
     updateVaultDocument,
-    tasks, tests, projects, stats, t, drafts, updateDraft, settings, clearChat,
+    tasks, tests, projects, sessions, quizAttempts, stats, t, drafts, updateDraft, settings, clearChat,
     isFocusSessionActive, toggleFocusSession
   } = useStudy();
 
@@ -202,6 +203,19 @@ const Chat = () => {
   const [showVaultPicker, setShowVaultPicker] = useState(false);
   const [pendingVaultIds, setPendingVaultIds] = useState<string[]>([]);
   const [showExportMenu, setShowExportMenu] = useState(false);
+  const [showToolsMenu, setShowToolsMenu] = useState(false);
+  const toolsMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!showToolsMenu) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (toolsMenuRef.current && !toolsMenuRef.current.contains(e.target as Node)) {
+        setShowToolsMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [showToolsMenu]);
 
   // Deep Research State
   const [showDeepResearchInput, setShowDeepResearchInput] = useState(false);
@@ -257,6 +271,81 @@ const Chat = () => {
     });
     return { totalDecks: decks.length, dueToday, leechCards };
   }, [decks]);
+
+  // Context-aware starter chips (shown ONLY in empty-chat welcome state to avoid button clutter!)
+  const smartStarters = useMemo(() => {
+    const today = getLocalDate();
+    const upcomingExam = tests
+      .filter(ex => ex.type !== 'simulation' && ex.date && ex.date >= today)
+      .sort((a, b) => a.date.localeCompare(b.date))[0];
+
+    const backlogTasks = tasks.filter(tk => !tk.completed && tk.date && tk.date <= today);
+    const redTopics = tests
+      .filter(ex => ex.type !== 'simulation')
+      .flatMap(ex => (ex.syllabus || []).filter(tp => tp.confidence === 'red').map(tp => tp.title));
+    const recentMistakes = quizAttempts.slice(0, 5).flatMap(a => a.missedTopics || []);
+    const weakCount = redTopics.length + recentMistakes.length;
+
+    const chips: { id: string; icon: 'calendar' | 'recover' | 'weak'; label: string; prompt: string; autoSend: boolean }[] = [];
+
+    if (upcomingExam) {
+      chips.push({
+        id: 'plan-exam',
+        icon: 'calendar',
+        label: isIt ? `Pianifica fino a "${upcomingExam.title}"` : `Plan up to "${upcomingExam.title}"`,
+        prompt: isIt
+          ? `Crea un calendario di studio giorno per giorno fino al mio esame "${upcomingExam.title}" (${upcomingExam.date}), dando priorità agli argomenti deboli/rossi del syllabus e agli errori recenti, evitando di sovraccaricare i giorni già pieni. Proponi attività e sessioni pronte da aggiungere al calendario.`
+          : `Build a day-by-day study calendar up to my exam "${upcomingExam.title}" (${upcomingExam.date}), prioritizing weak/red syllabus topics and recent mistakes while avoiding overloaded days. Propose tasks and focus sessions ready to add to the calendar.`,
+        autoSend: true,
+      });
+    } else {
+      chips.push({
+        id: 'plan-generic',
+        icon: 'calendar',
+        label: isIt ? 'Crea un calendario di studio' : 'Build a study calendar',
+        prompt: isIt
+          ? 'Crea un calendario di studio giorno per giorno per il prossimo esame/materia, tenendo conto dei giorni già occupati: '
+          : 'Create a day-by-day study calendar for my upcoming exam/subject, balancing around my busy days: ',
+        autoSend: false,
+      });
+    }
+
+    if (backlogTasks.length > 0) {
+      chips.push({
+        id: 'recover-backlog',
+        icon: 'recover',
+        label: isIt ? `Riprogramma arretrati / oggi (${backlogTasks.length})` : `Reschedule overdue / today (${backlogTasks.length})`,
+        prompt: isIt
+          ? `Ho ${backlogTasks.length} attività arretrate o in scadenza oggi. Riprogrammale in modo realistico sui prossimi giorni liberi o più leggeri in base al mio carico giornaliero, così posso approvare gli spostamenti con un click.`
+          : `I have ${backlogTasks.length} overdue or due-today tasks. Realistically reschedule them across upcoming lighter/free days based on my daily load so I can approve the moves in one click.`,
+        autoSend: true,
+      });
+    } else {
+      chips.push({
+        id: 'rebalance-week',
+        icon: 'recover',
+        label: isIt ? 'Ribilancia la mia settimana' : 'Rebalance my week',
+        prompt: isIt
+          ? 'Analizza i miei impegni e task della settimana e proponi come ribilanciare o spostare le attività nei giorni migliori per evitare sovraccarico.'
+          : 'Review my upcoming tasks and exams this week and propose how to rebalance or reschedule them onto lighter days to avoid overload.',
+        autoSend: true,
+      });
+    }
+
+    if (weakCount > 0) {
+      chips.push({
+        id: 'weak-spots',
+        icon: 'weak',
+        label: isIt ? 'Piano lampo sui punti deboli' : 'Quick plan for weak spots',
+        prompt: isIt
+          ? 'Analizza i miei argomenti rossi del syllabus, le flashcard difficili e gli errori delle ultime simulazioni, poi proponi un mini-piano di recupero nei prossimi giorni con attività e sessioni mirate.'
+          : 'Analyze my red syllabus topics, leech flashcards, and recent quiz mistakes, then propose a targeted recovery schedule over the next few days.',
+        autoSend: true,
+      });
+    }
+
+    return chips;
+  }, [tests, tasks, quizAttempts, isIt]);
 
   // Handle inbound navigation state (from Vault, Leech→Feynman, Weak-Spot Flywheel)
   useEffect(() => {
@@ -782,7 +871,7 @@ const Chat = () => {
       const response = await getCoachResponseStream(
         historyContext,
         promptToSend || userMsg.text,
-        { tasks, tests, projects, dna: stats.dna, decksSummary },
+        { tasks, tests, projects, sessions, quizAttempts, dna: stats.dna, decksSummary },
         userMsg.attachments,
         settings.language,
         (chunkedText) => {
@@ -1164,9 +1253,34 @@ const Chat = () => {
           onScroll={handleScroll}
         >
           {chatHistory.length === 0 && (
-            <div className="flex flex-col items-center justify-center h-[60vh] opacity-30 animate-scale-in">
-              <Hexagon size={64} className="text-[var(--text-muted)] mb-4 stroke-1" />
-              <p className="text-[var(--text-muted)] font-mono text-sm text-center px-4">{t('chat.emptyState')}</p>
+            <div className="flex flex-col items-center justify-center min-h-[55vh] py-8 animate-scale-in">
+              <Hexagon size={56} className="text-[var(--text-muted)] opacity-30 mb-3 stroke-1" />
+              <p className="text-[var(--text-muted)] opacity-60 font-mono text-xs sm:text-sm text-center px-4 mb-6">
+                {t('chat.emptyState')}
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2 max-w-2xl px-2">
+                {smartStarters.map(chip => (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    disabled={isLoading}
+                    onClick={() => {
+                      if (chip.autoSend) {
+                        handleSend(chip.label, chip.prompt);
+                      } else {
+                        setInput(chip.prompt);
+                        textareaRef.current?.focus();
+                      }
+                    }}
+                    className="flex items-center gap-2 px-3.5 py-2 rounded-2xl bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border)] hover:border-violet-500/45 text-xs font-medium text-[var(--text-main)] shadow-sm transition-all"
+                  >
+                    {chip.icon === 'calendar' && <Calendar size={13} className="text-violet-500 shrink-0" />}
+                    {chip.icon === 'recover' && <RefreshCw size={13} className="text-amber-500 shrink-0" />}
+                    {chip.icon === 'weak' && <Target size={13} className="text-rose-500 shrink-0" />}
+                    <span>{chip.label}</span>
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 
@@ -1242,32 +1356,78 @@ const Chat = () => {
           )}
 
           <div className="max-w-4xl mx-auto">
-            {/* Modes */}
-            <div className="flex gap-2 overflow-x-auto no-scrollbar mb-3 px-1">
-              <button onClick={() => triggerMode('actionPlan')} className="flex items-center gap-1.5 text-xs bg-violet-500/10 border border-violet-500/30 px-3 py-1.5 rounded-full text-violet-400 hover:bg-violet-500 hover:text-white transition-colors whitespace-nowrap font-semibold">
+            {/* Compact, uncluttered quick modes (4 pills instead of 8!) */}
+            <div className="flex flex-wrap items-center gap-2 mb-2.5 px-0.5">
+              <button
+                type="button"
+                onClick={() => triggerMode('actionPlan')}
+                className="flex items-center gap-1.5 text-xs bg-violet-500/10 border border-violet-500/30 px-3 py-1.5 rounded-full text-violet-500 hover:bg-violet-500 hover:text-white transition-colors whitespace-nowrap font-semibold"
+              >
                 <Wand2 size={12} /> {t('chat.modes.actionPlan')}
               </button>
-              <button onClick={() => setShowVaultPicker(true)} className="flex items-center gap-1.5 text-xs bg-amber-500/10 border border-amber-500/30 px-3 py-1.5 rounded-full text-amber-400 hover:bg-amber-500 hover:text-white transition-colors whitespace-nowrap font-semibold">
+              <button
+                type="button"
+                onClick={() => setShowVaultPicker(true)}
+                className="flex items-center gap-1.5 text-xs bg-amber-500/10 border border-amber-500/30 px-3 py-1.5 rounded-full text-amber-500 hover:bg-amber-500 hover:text-white transition-colors whitespace-nowrap font-semibold"
+              >
                 <FolderArchive size={12} /> Vault{pinnedVaultDocs.length > 0 ? ` (${pinnedVaultDocs.length})` : ''}
               </button>
-              <button onClick={() => setShowDeepResearchInput(true)} className="flex items-center gap-1.5 text-xs bg-indigo-500/10 border border-indigo-500/30 px-3 py-1.5 rounded-full text-indigo-400 hover:bg-indigo-500 hover:text-white transition-colors whitespace-nowrap font-semibold">
+              <button
+                type="button"
+                onClick={() => setShowDeepResearchInput(true)}
+                className="flex items-center gap-1.5 text-xs bg-indigo-500/10 border border-indigo-500/30 px-3 py-1.5 rounded-full text-indigo-500 hover:bg-indigo-500 hover:text-white transition-colors whitespace-nowrap font-semibold"
+              >
                 <Microscope size={12} /> Deep Research
               </button>
-              <button onClick={() => triggerMode('feynman')} className="flex items-center gap-1.5 text-xs bg-[var(--bg-card)] border border-[var(--border)] px-3 py-1.5 rounded-full text-[var(--text-muted)] hover:text-[var(--text-main)] hover:border-violet-500 transition-colors whitespace-nowrap">
-                <BookOpen size={12} className="text-violet-400" /> {t('chat.modes.feynman')}
-              </button>
-              <button onClick={() => triggerMode('schema')} className="flex items-center gap-1.5 text-xs bg-[var(--bg-card)] border border-[var(--border)] px-3 py-1.5 rounded-full text-[var(--text-muted)] hover:text-[var(--text-main)] hover:border-emerald-500 transition-colors whitespace-nowrap">
-                <Network size={12} className="text-emerald-400" /> {t('chat.modes.schema')}
-              </button>
-              <button onClick={() => triggerMode('quiz')} className="flex items-center gap-1.5 text-xs bg-[var(--bg-card)] border border-[var(--border)] px-3 py-1.5 rounded-full text-[var(--text-muted)] hover:text-[var(--text-main)] hover:border-amber-500 transition-colors whitespace-nowrap">
-                <FileQuestion size={12} className="text-amber-400" /> {t('chat.modes.quiz')}
-              </button>
-              <button onClick={() => fileInputRef.current?.click()} className="flex items-center gap-1.5 text-xs bg-[var(--bg-card)] border border-[var(--border)] px-3 py-1.5 rounded-full text-[var(--text-muted)] hover:text-[var(--text-main)] hover:border-blue-500 transition-colors whitespace-nowrap">
-                <FileSearch size={12} className="text-blue-500" /> {t('chat.modes.chatPdf')}
-              </button>
-              <button onClick={() => setShowYoutubeInput(true)} className="flex items-center gap-1.5 text-xs bg-[var(--bg-card)] border border-[var(--border)] px-3 py-1.5 rounded-full text-[var(--text-muted)] hover:text-[var(--text-main)] hover:border-red-500 transition-colors whitespace-nowrap">
-                <Youtube size={12} className="text-red-500" /> {t('chat.modes.videoAnalysis')}
-              </button>
+
+              <div className="relative" ref={toolsMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setShowToolsMenu(v => !v)}
+                  className={`flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-full border transition-colors whitespace-nowrap font-medium ${
+                    showToolsMenu
+                      ? 'bg-[var(--bg-card)] border-violet-500/50 text-[var(--text-main)]'
+                      : 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text-main)] hover:border-violet-500/40'
+                  }`}
+                >
+                  <Sparkles size={12} className="text-violet-400" />
+                  <span>{isIt ? 'Strumenti' : 'Tools'}</span>
+                  <ChevronDown size={12} className={`transition-transform ${showToolsMenu ? 'rotate-180' : ''}`} />
+                </button>
+
+                {showToolsMenu && (
+                  <div className="absolute bottom-full left-0 mb-2 w-52 rounded-2xl bg-[var(--bg-card)] border border-[var(--border)] shadow-xl p-1.5 space-y-0.5 z-40 animate-fade-in">
+                    <button
+                      type="button"
+                      onClick={() => { setShowToolsMenu(false); triggerMode('feynman'); }}
+                      className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs text-[var(--text-main)] hover:bg-[var(--bg-input)] text-left"
+                    >
+                      <BookOpen size={13} className="text-violet-400 shrink-0" /> {t('chat.modes.feynman')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setShowToolsMenu(false); triggerMode('schema'); }}
+                      className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs text-[var(--text-main)] hover:bg-[var(--bg-input)] text-left"
+                    >
+                      <Network size={13} className="text-emerald-400 shrink-0" /> {t('chat.modes.schema')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setShowToolsMenu(false); triggerMode('quiz'); }}
+                      className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs text-[var(--text-main)] hover:bg-[var(--bg-input)] text-left"
+                    >
+                      <FileQuestion size={13} className="text-amber-400 shrink-0" /> {t('chat.modes.quiz')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setShowToolsMenu(false); setShowYoutubeInput(true); }}
+                      className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs text-[var(--text-main)] hover:bg-[var(--bg-input)] text-left"
+                    >
+                      <Youtube size={13} className="text-red-500 shrink-0" /> {t('chat.modes.videoAnalysis')}
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className="relative bg-[var(--bg-input)] border border-[var(--border)] rounded-xl transition-all shadow-inner focus-within:ring-1 focus-within:ring-violet-500/20 focus-within:border-violet-500/50">

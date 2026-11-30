@@ -1840,7 +1840,7 @@ export const StudyProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
     const next = current.map(d => {
       if (d.id !== deckId) return d;
-      const linkedExam = d.testId ? testsRef.current.find(ex => ex.id === d.testId && ex.date >= today) : undefined;
+      const linkedExam = d.testId ? testsRef.current.find(ex => ex.id === d.testId && Boolean(ex.date) && ex.date! >= today) : undefined;
       return {
         ...d,
         updatedAt: Date.now(),

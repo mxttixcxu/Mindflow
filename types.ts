@@ -23,7 +23,7 @@ export interface SyllabusTopic {
 export interface Test {
   id: string;
   title: string;
-  date: string; // YYYY-MM-DD
+  date?: string; // YYYY-MM-DD (optional — omitted from calendar when unset)
   subject?: string;
   grade?: number; // Actual grade achieved
   cumLaude?: boolean; // 30 e Lode support
@@ -40,7 +40,7 @@ export interface Test {
 export interface Project {
   id: string;
   title: string;
-  deadline: string;
+  deadline?: string; // YYYY-MM-DD (optional — omitted from calendar when unset)
   tasks: Task[];
   completed?: boolean; // Track if the project is archived/done
   description?: string; // Detailed notes

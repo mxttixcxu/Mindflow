@@ -49,7 +49,7 @@ const Sidebar: React.FC<SidebarProps> = ({ isCollapsed = false }) => {
   const badges = useMemo(() => {
     const activeTasks = tasks.filter(tk => !tk.completed && (!tk.date || tk.date === 'null' || normalizeDate(tk.date) <= today)).length;
     const dueCards = decks.reduce((acc, d) => acc + d.cards.filter(c => isCardDue(c, today)).length, 0);
-    const soonExams = tests.filter(ex => ex.type !== 'simulation' && ex.date >= today && ex.date <= weekAhead && ex.grade === undefined && !ex.cumLaude).length;
+    const soonExams = tests.filter(ex => ex.type !== 'simulation' && Boolean(ex.date) && ex.date! >= today && ex.date! <= weekAhead && ex.grade === undefined && !ex.cumLaude).length;
     return { activeTasks, dueCards, soonExams };
   }, [tasks, decks, tests, today, weekAhead]);
 
