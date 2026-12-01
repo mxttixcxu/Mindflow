@@ -3,10 +3,23 @@ import { createPortal } from 'react-dom';
 import mermaid from 'mermaid';
 import {
   Maximize2, X, ZoomIn, ZoomOut, Download, RotateCcw,
-  Image as ImageIcon, FileText, Printer, ChevronDown, Loader2, AlertTriangle
+  Image as ImageIcon, FileText, Printer, ChevronDown, Loader2, AlertTriangle, Copy, Check
 } from 'lucide-react';
 import { useStudy } from '../context/StudyContext';
 import { useUI } from '../context/UIContext';
+import { cleanMermaidInput, repairMermaidCode } from '../utils/mermaidRepair';
+
+// Serialize mermaid.initialize + mermaid.render calls so concurrent diagrams on the same page
+// (e.g. multiple chat messages) never race on Mermaid's global config or DOM container.
+let mermaidRenderQueue: Promise<void> = Promise.resolve();
+function enqueueMermaidRender<T>(task: () => Promise<T>): Promise<T> {
+  const run = mermaidRenderQueue.then(task, task);
+  mermaidRenderQueue = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
 
 interface MermaidDiagramProps {
   code: string;
@@ -27,6 +40,7 @@ const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className }) => {
   const [isDragging, setIsDragging] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
+  const [copiedErrorCode, setCopiedErrorCode] = useState(false);
 
   const inlineRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -50,39 +64,15 @@ const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className }) => {
     settings.theme === 'sepia' ||
     (settings.theme === 'system' && !systemPrefersDark);
 
-  const repairMermaidCode = (badCode: string): string => {
-    let fixed = badCode.trim();
-    if (!/^(flowchart|graph|sequenceDiagram|classDiagram|stateDiagram|erDiagram|gantt|pie|timeline|mindmap)/.test(fixed)) {
-      fixed = `flowchart TD\n${fixed}`;
-    }
-    if (fixed.startsWith('graph')) fixed = fixed.replace(/^graph/, 'flowchart');
-
-    const safeQuote = (match: string, nodeId: string, content: string, open: string, close: string) => {
-      if (content.trim().startsWith('"') && content.trim().endsWith('"')) return match;
-      return `${nodeId}${open}"${content.replace(/"/g, "'")}"${close}`;
-    };
-
-    fixed = fixed.replace(/subgraph\s+([a-zA-Z0-9_\-\s]+?)\s*\(([^)]+)\)/g, (_m, sid, label) =>
-      `subgraph ${sid.trim().replace(/\s+/g, '_')} ["${label.replace(/"/g, "'")}"]`
-    );
-    fixed = fixed.replace(/subgraph\s+([a-zA-Z0-9_\-\s]+?)\s*\[([^\]]+)\]/g, (_m, sid, label) =>
-      `subgraph ${sid.trim().replace(/\s+/g, '_')} ["${label.replace(/"/g, "'")}"]`
-    );
-    fixed = fixed.replace(/subgraph\s+([a-zA-Z0-9_\-\s]+)$/gm, (_m, sid) =>
-      `subgraph ${sid.trim().replace(/\s+/g, '_')}`
-    );
-    fixed = fixed.replace(/([a-zA-Z0-9_\-]+)\s*\[(?!")([^\]]+)\]/g, (m, nid, c) => safeQuote(m, nid, c, '[', ']'));
-    fixed = fixed.replace(/([a-zA-Z0-9_\-]+)\s*\((?!")([^\)]+)\)/g, (m, nid, c) => safeQuote(m, nid, c, '(', ')'));
-    fixed = fixed.replace(/([a-zA-Z0-9_\-]+)\s*\{(?!")([^}]+)\}/g, (m, nid, c) => safeQuote(m, nid, c, '{', '}'));
-    fixed = fixed.replace(/([a-zA-Z0-9_\-]+)\s*\(\[(?!")([^\]]+)\]\)/g, (m, nid, c) => safeQuote(m, nid, c, '([', '])'));
-    return fixed;
-  };
-
   useEffect(() => {
     let isMounted = true;
 
-    const renderChart = async (codeToRender: string, retry = true) => {
-      try {
+    const renderChart = async () => {
+      const cleanCode = cleanMermaidInput(code);
+      if (!cleanCode) return;
+
+      await enqueueMermaidRender(async () => {
+        if (!isMounted) return;
         const isDark = !isLight;
         mermaid.initialize({
           startOnLoad: false,
@@ -90,55 +80,66 @@ const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className }) => {
           securityLevel: 'strict', // Prevents XSS from LLM-generated Mermaid code!
           fontFamily: 'monospace',
           flowchart: { curve: 'basis', htmlLabels: false },
-          themeVariables: isDark ? {
-            primaryColor: '#1e1e1e',
-            primaryTextColor: '#e1e1e1',
-            primaryBorderColor: '#3f3f46',
-            lineColor: '#7c3aed',
-            secondaryColor: '#064e3b',
-            tertiaryColor: '#1e1e1e'
-          } : undefined
+          themeVariables: isDark
+            ? {
+                primaryColor: '#1e1e1e',
+                primaryTextColor: '#e1e1e1',
+                primaryBorderColor: '#3f3f46',
+                lineColor: '#7c3aed',
+                secondaryColor: '#064e3b',
+                tertiaryColor: '#1e1e1e',
+              }
+            : undefined,
         });
 
-        let cleanCode = codeToRender
-          .replace(/```mermaid/g, '')
-          .replace(/```/g, '')
-          .replace(/%%\{init[\s\S]*?\}%%/g, '')
-          .trim()
-          .replace(/;$/gm, '');
-
-        if (!cleanCode) return;
+        const tryRender = async (candidate: string, suffix = '') => {
+          const renderId = `${id}${suffix}`;
+          const stray = document.getElementById(`d${renderId}`);
+          if (stray) stray.remove();
+          const { svg: renderedSvg } = await mermaid.render(renderId, candidate);
+          return renderedSvg;
+        };
 
         try {
-          const { svg: renderedSvg } = await mermaid.render(id, cleanCode);
+          const renderedSvg = await tryRender(cleanCode);
           if (isMounted) {
             setErrorCodePreview(null);
             setSvg(renderedSvg);
           }
+          return;
         } catch {
-          if (retry) {
-            const repaired = repairMermaidCode(cleanCode);
-            if (repaired !== cleanCode) {
-              setTimeout(() => renderChart(repaired, false), 50);
+          // Retry once with quote-aware, single-pass syntax repair
+          const repaired = repairMermaidCode(cleanCode);
+          if (repaired && repaired !== cleanCode) {
+            try {
+              const renderedSvg = await tryRender(repaired, '-r');
+              if (isMounted) {
+                setErrorCodePreview(null);
+                setSvg(renderedSvg);
+              }
               return;
+            } catch {
+              // Fall through to error preview below
             }
           }
           if (isMounted) {
             setSvg('');
-            setErrorCodePreview(cleanCode.slice(0, 140));
+            setErrorCodePreview(cleanCode);
           }
         }
-      } catch (error) {
-        console.error('Mermaid General Error', error);
-      }
+      });
     };
 
-    const timer = setTimeout(() => renderChart(code), 80);
+    const timer = setTimeout(() => {
+      renderChart().catch((err) => console.error('Mermaid General Error', err));
+    }, 90);
     return () => {
       isMounted = false;
       clearTimeout(timer);
       const stray = document.getElementById(`d${id}`);
       if (stray) stray.remove();
+      const strayR = document.getElementById(`d${id}-r`);
+      if (strayR) strayR.remove();
     };
   }, [code, id, isLight]);
 
@@ -313,13 +314,26 @@ const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className }) => {
     <>
       <div className={`relative group w-full p-4 rounded-xl bg-[var(--bg-input)]/30 border border-[var(--border)] overflow-hidden flex flex-col items-center justify-center ${className || 'my-5'}`}>
         {errorCodePreview ? (
-          <div className="flex flex-col gap-1.5 p-4 border border-rose-500/30 bg-rose-500/5 rounded-xl text-xs font-mono text-rose-400 w-full text-center items-center">
+          <div className="flex flex-col gap-1.5 p-4 border border-rose-500/30 bg-rose-500/5 rounded-xl text-xs font-mono text-rose-500 dark:text-rose-400 w-full text-center items-center">
             <AlertTriangle size={16} />
             <strong>Diagram Syntax Error</strong>
             <span className="opacity-75">Could not render Mermaid diagram.</span>
-            <pre className="mt-1 text-[10px] opacity-60 overflow-x-auto max-w-full bg-[var(--bg-input)] px-2 py-1 rounded">
-              {errorCodePreview}
+            <pre className="mt-1 text-[10px] opacity-80 overflow-x-auto max-w-full max-h-32 text-left bg-[var(--bg-input)] text-[var(--text-main)] px-2.5 py-2 rounded-lg border border-[var(--border)]">
+              {errorCodePreview.slice(0, 400)}
             </pre>
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard?.writeText(errorCodePreview).then(() => {
+                  setCopiedErrorCode(true);
+                  setTimeout(() => setCopiedErrorCode(false), 1800);
+                }).catch(() => {});
+              }}
+              className="mt-1 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--bg-card)] border border-[var(--border)] text-[10px] text-[var(--text-muted)] hover:text-[var(--text-main)] transition-colors"
+            >
+              {copiedErrorCode ? <Check size={11} className="text-emerald-500" /> : <Copy size={11} />}
+              {copiedErrorCode ? 'Copiato' : 'Copia codice Mermaid'}
+            </button>
           </div>
         ) : (
           <div

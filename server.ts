@@ -1785,10 +1785,11 @@ REFERENCE CALENDAR (Use these EXACT YYYY-MM-DD dates when scheduling — 60-day 
 ${calendarRef}
 
 CRITICAL MERMAID RULES:
-1. ALWAYS use valid Mermaid syntax.
-2. For subgraphs, use ONLY: \`subgraph ID [Label]\` (e.g., \`subgraph Q [Queue]\`). NEVER use parentheses for subgraph labels.
-3. ALWAYS wrap node labels in double quotes (e.g., \`A["Label text"]\`).
-4. Avoid spaces in node IDs.
+1. ALWAYS use valid Mermaid 10.9 syntax.
+2. For subgraphs, use ONLY: \`subgraph ID ["Label"]\` (e.g., \`subgraph LAN_Segment ["Rete Locale Ethernet"]\`). NEVER use spaces in IDs or parentheses for subgraph labels.
+3. ALWAYS wrap node labels AND edge labels in double quotes (e.g., \`A["Host A (192.168.1.10)<br/>MAC: AA:AA"] -->|"1. ARP Request (Broadcast)"| B["Host B"]\`).
+4. NEVER put raw double quotes inside a quoted label (use single quotes \`'\` inside \`"..."\`).
+5. Avoid spaces in node IDs and NEVER name a node \`end\` (use \`EndNode\` instead).
 
 CRITICAL TOPIC TESTING & QUIZ RULE:
 When asked to test, quiz, or examine the user on a topic or subject:
