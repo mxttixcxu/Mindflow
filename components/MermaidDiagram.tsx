@@ -92,12 +92,35 @@ const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className }) => {
             : undefined,
         });
 
+        const cleanupStrayNodes = (renderId: string) => {
+          document.getElementById(`d${renderId}`)?.remove();
+          const straySvg = document.getElementById(renderId);
+          if (straySvg && straySvg.parentElement === document.body) {
+            straySvg.remove();
+          }
+        };
+
         const tryRender = async (candidate: string, suffix = '') => {
           const renderId = `${id}${suffix}`;
-          const stray = document.getElementById(`d${renderId}`);
-          if (stray) stray.remove();
-          const { svg: renderedSvg } = await mermaid.render(renderId, candidate);
-          return renderedSvg;
+          cleanupStrayNodes(renderId);
+
+          // Pre-validate syntax before touching the DOM so invalid/streaming code never spawns Mermaid's error SVG bomb
+          await mermaid.parse(candidate);
+
+          const sandbox = document.createElement('div');
+          sandbox.style.cssText =
+            'position:fixed;left:-99999px;top:-99999px;width:1200px;height:0;overflow:hidden;visibility:hidden;pointer-events:none;';
+          document.body.appendChild(sandbox);
+          try {
+            const { svg: renderedSvg } = await mermaid.render(renderId, candidate, sandbox);
+            if (!renderedSvg || renderedSvg.includes('Syntax error in text')) {
+              throw new Error('Mermaid returned error SVG');
+            }
+            return renderedSvg;
+          } finally {
+            sandbox.remove();
+            cleanupStrayNodes(renderId);
+          }
         };
 
         try {
@@ -136,10 +159,12 @@ const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className }) => {
     return () => {
       isMounted = false;
       clearTimeout(timer);
-      const stray = document.getElementById(`d${id}`);
-      if (stray) stray.remove();
-      const strayR = document.getElementById(`d${id}-r`);
-      if (strayR) strayR.remove();
+      document.getElementById(`d${id}`)?.remove();
+      document.getElementById(`d${id}-r`)?.remove();
+      const s1 = document.getElementById(id);
+      if (s1 && s1.parentElement === document.body) s1.remove();
+      const s2 = document.getElementById(`${id}-r`);
+      if (s2 && s2.parentElement === document.body) s2.remove();
     };
   }, [code, id, isLight]);
 
