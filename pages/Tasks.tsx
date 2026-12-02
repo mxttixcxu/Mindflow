@@ -314,9 +314,9 @@ const Tasks = () => {
   };
 
   const priorityColors = {
-    low: 'bg-blue-500/10 text-blue-500 border-blue-500/20 hover:bg-blue-500/20',
-    medium: 'bg-violet-500/10 text-violet-500 border-violet-500/20 hover:bg-violet-500/20',
-    high: 'bg-rose-500/10 text-rose-500 border-rose-500/20 hover:bg-rose-500/20'
+    low: 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/25 hover:bg-blue-500/20',
+    medium: 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/25 hover:bg-amber-500/20',
+    high: 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/25 hover:bg-rose-500/20'
   };
 
   const renderTaskRow = (task: Task, isUpcoming: boolean, idx = 0, totalLen = 0) => {

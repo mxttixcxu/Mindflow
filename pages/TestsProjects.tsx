@@ -510,9 +510,9 @@ const TestsProjects = () => {
   };
   const isOverdueDate = (dateStr?: string) => Boolean(dateStr && normalizeDate(dateStr) < todayStr);
   const getPriorityStyle = (p?: string) =>
-    p === 'high' ? { bg: 'bg-rose-500/10', text: 'text-rose-500', border: 'border-rose-500/20' }
-      : p === 'low' ? { bg: 'bg-blue-500/10', text: 'text-blue-500', border: 'border-blue-500/20' }
-      : { bg: 'bg-violet-500/10', text: 'text-violet-500', border: 'border-violet-500/20' };
+    p === 'high' ? { bg: 'bg-rose-500/10', text: 'text-rose-600 dark:text-rose-400', border: 'border-rose-500/25' }
+      : p === 'low' ? { bg: 'bg-blue-500/10', text: 'text-blue-600 dark:text-blue-400', border: 'border-blue-500/25' }
+      : { bg: 'bg-amber-500/10', text: 'text-amber-600 dark:text-amber-400', border: 'border-amber-500/25' };
   const getReadinessColor = (val: number) =>
     val >= 8 ? 'text-emerald-500 accent-emerald-500' : val >= 5 ? 'text-amber-500 accent-amber-500' : 'text-rose-500 accent-rose-500';
 

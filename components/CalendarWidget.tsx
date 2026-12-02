@@ -95,14 +95,14 @@ const CalendarWidget: React.FC<CalendarWidgetProps> = ({ onDaySelect }) => {
   }, [selectedDate]);
 
   const getPriorityColor = (p?: 'low' | 'medium' | 'high') =>
-    p === 'high' ? 'bg-rose-500' : p === 'low' ? 'bg-blue-400' : 'bg-violet-500';
+    p === 'high' ? 'bg-rose-500' : p === 'low' ? 'bg-blue-500' : 'bg-amber-500';
 
   const getPriorityStyle = (p?: 'low' | 'medium' | 'high') =>
     p === 'high'
-      ? { bg: 'bg-rose-500/10', text: 'text-rose-500', border: 'border-rose-500/20' }
+      ? { bg: 'bg-rose-500/10', text: 'text-rose-600 dark:text-rose-400', border: 'border-rose-500/25' }
       : p === 'low'
-        ? { bg: 'bg-blue-500/10', text: 'text-blue-500', border: 'border-blue-500/20' }
-        : { bg: 'bg-violet-500/10', text: 'text-violet-500', border: 'border-violet-500/20' };
+        ? { bg: 'bg-blue-500/10', text: 'text-blue-600 dark:text-blue-400', border: 'border-blue-500/25' }
+        : { bg: 'bg-amber-500/10', text: 'text-amber-600 dark:text-amber-400', border: 'border-amber-500/25' };
 
   const formatDateStr = (d: Date) =>
     `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -388,7 +388,7 @@ const CalendarWidget: React.FC<CalendarWidgetProps> = ({ onDaySelect }) => {
 
                 {selectedEvents.dayProjects.length > 0 && (
                   <div>
-                    <h4 className="text-xs font-bold text-violet-500 uppercase tracking-wider mb-2 flex items-center gap-2">
+                    <h4 className="text-xs font-bold text-purple-600 dark:text-purple-400 uppercase tracking-wider mb-2 flex items-center gap-2">
                       <Circle size={8} fill="currentColor" /> {t('calendar.legend.projects')}
                     </h4>
                     <div className="space-y-2">
@@ -396,7 +396,7 @@ const CalendarWidget: React.FC<CalendarWidgetProps> = ({ onDaySelect }) => {
                         <button
                           key={p.id}
                           onClick={() => { closeModal(); navigate('/overview'); }}
-                          className="w-full text-left bg-violet-500/10 hover:bg-violet-500/15 border border-violet-500/20 p-3 rounded-lg transition-colors"
+                          className="w-full text-left bg-purple-500/10 hover:bg-purple-500/15 border border-purple-500/25 p-3 rounded-lg transition-colors"
                         >
                           <div className="font-bold text-sm text-[var(--text-main)]">{p.title}</div>
                         </button>
@@ -474,8 +474,8 @@ const CalendarWidget: React.FC<CalendarWidgetProps> = ({ onDaySelect }) => {
                 })()}
 
                 <div>
-                  <h4 className="text-xs font-bold text-blue-400 uppercase tracking-wider mb-2 flex items-center gap-2">
-                    <Circle size={8} fill="currentColor" /> {t('calendar.legend.tasks')}
+                  <h4 className="text-xs font-bold text-[var(--text-muted)] uppercase tracking-wider mb-2 flex items-center gap-2">
+                    <CheckCircle size={12} /> {t('calendar.legend.tasks')}
                   </h4>
                   <form onSubmit={handleModalTaskSubmit} className="space-y-2 mb-3">
                     <div className="flex items-center gap-2">
@@ -741,7 +741,7 @@ const CalendarWidget: React.FC<CalendarWidgetProps> = ({ onDaySelect }) => {
                     node: (
                       <div
                         title={p.title}
-                        className="shrink-0 text-[10px] leading-tight bg-violet-500/10 text-violet-600 dark:text-violet-400 px-1.5 py-0.5 rounded border border-violet-500/25 truncate font-bold"
+                        className="shrink-0 text-[10px] leading-tight bg-purple-500/10 text-purple-600 dark:text-purple-400 px-1.5 py-0.5 rounded border border-purple-500/25 truncate font-bold"
                       >
                         📁 {p.title}
                       </div>
@@ -804,18 +804,18 @@ const CalendarWidget: React.FC<CalendarWidgetProps> = ({ onDaySelect }) => {
                         {day}
                       </span>
                       {dueCardsCount > 0 && (
-                        <span className="hidden sm:inline-flex items-center gap-0.5 text-[9px] font-mono px-1 rounded bg-emerald-500/15 text-emerald-500 dark:text-emerald-400">
+                        <span className="hidden sm:inline-flex items-center gap-0.5 text-[9px] font-mono px-1 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
                           🃏{dueCardsCount}
                         </span>
                       )}
                     </div>
 
-                    {/* Mobile dots */}
+                    {/* Mobile indicators (rounded bars for event badges, dots for priority tasks) */}
                     <div className="flex sm:hidden items-center justify-center gap-0.5 h-2 mt-0.5">
-                      {dayTests.length > 0 && <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />}
-                      {dayProjects.length > 0 && <span className="w-1.5 h-1.5 rounded-full bg-violet-500" />}
-                      {daySessions.length > 0 && <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />}
-                      {dueCardsCount > 0 && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
+                      {dayTests.length > 0 && <span className="w-2 h-1.5 rounded-sm bg-rose-500" />}
+                      {dayProjects.length > 0 && <span className="w-2 h-1.5 rounded-sm bg-purple-500" />}
+                      {daySessions.length > 0 && <span className="w-2 h-1.5 rounded-sm bg-amber-500" />}
+                      {dueCardsCount > 0 && <span className="w-2 h-1.5 rounded-sm bg-emerald-500" />}
                       {dayTasks.slice(0, 2).map(tk => (
                         <span key={tk.id} className={`w-1.5 h-1.5 rounded-full ${tk.completed ? 'bg-[var(--text-muted)] opacity-40' : getPriorityColor(tk.priority)}`} />
                       ))}
@@ -854,7 +854,7 @@ const CalendarWidget: React.FC<CalendarWidgetProps> = ({ onDaySelect }) => {
                       {d.toLocaleDateString(locale, { weekday: 'short', day: 'numeric' })}
                     </span>
                     {ev.dueCardsCount > 0 && (
-                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400">🃏 {ev.dueCardsCount}</span>
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">🃏 {ev.dueCardsCount}</span>
                     )}
                   </div>
                   <div className="space-y-1.5">
@@ -867,14 +867,23 @@ const CalendarWidget: React.FC<CalendarWidgetProps> = ({ onDaySelect }) => {
                       </div>
                     )}
                     {ev.dayProjects.map(p => (
-                      <div key={p.id} className="text-[11px] bg-violet-500/10 text-violet-400 px-2 py-1 rounded-lg border border-violet-500/20 font-bold truncate">📁 {p.title}</div>
+                      <div key={p.id} className="text-[11px] bg-purple-500/10 text-purple-600 dark:text-purple-400 px-2 py-1 rounded-lg border border-purple-500/25 font-bold truncate">📁 {p.title}</div>
                     ))}
                     {ev.daySessions.map(s => (
-                      <div key={s.id} className="text-[11px] bg-amber-500/10 text-amber-400 px-2 py-1 rounded-lg border border-amber-500/20 font-semibold truncate">⏱ {s.title} ({s.durationMinutes}m)</div>
+                      <div
+                        key={s.id}
+                        className={`text-[11px] px-2 py-1 rounded-lg border font-semibold truncate ${
+                          s.completed
+                            ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20 opacity-75'
+                            : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/25'
+                        }`}
+                      >
+                        ⏱ {s.title} ({s.durationMinutes}m)
+                      </div>
                     ))}
                     {ev.dayTasks.map(tk => (
                       <div key={tk.id} className={`text-[11px] flex items-center gap-1.5 ${tk.completed ? 'line-through text-[var(--text-muted)] opacity-60' : 'text-[var(--text-main)]'}`}>
-                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${getPriorityColor(tk.priority)}`} />
+                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${tk.completed ? 'bg-[var(--text-muted)]' : getPriorityColor(tk.priority)}`} />
                         <span className="truncate">{tk.title}</span>
                       </div>
                     ))}
@@ -909,7 +918,7 @@ const CalendarWidget: React.FC<CalendarWidgetProps> = ({ onDaySelect }) => {
                       <button key={test.id} onClick={() => navigate('/overview')} className="text-left p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-xs font-bold text-rose-700 dark:text-rose-300 truncate">🎓 {test.title}</button>
                     ))}
                     {day.dayProjects.map(p => (
-                      <button key={p.id} onClick={() => navigate('/overview')} className="text-left p-2.5 rounded-xl bg-violet-500/10 border border-violet-500/25 text-xs font-bold text-violet-700 dark:text-violet-300 truncate">📁 {p.title}</button>
+                      <button key={p.id} onClick={() => navigate('/overview')} className="text-left p-2.5 rounded-xl bg-purple-500/10 border border-purple-500/25 text-xs font-bold text-purple-700 dark:text-purple-300 truncate">📁 {p.title}</button>
                     ))}
                     {day.daySessions.map(s => {
                       const linkedExamTitle = s.testId ? realExamById.get(s.testId) : undefined;
@@ -937,7 +946,10 @@ const CalendarWidget: React.FC<CalendarWidgetProps> = ({ onDaySelect }) => {
                           <button onClick={() => toggleTaskComplete(tk.id)} className="flex items-center gap-2 min-w-0 text-left flex-1">
                             {tk.completed ? <CheckCircle size={15} className="text-emerald-500 shrink-0" /> : <Circle size={15} className="text-[var(--text-muted)] shrink-0" />}
                             <div className="min-w-0">
-                              <span className={`block truncate ${tk.completed ? 'line-through text-[var(--text-muted)]' : 'text-[var(--text-main)]'}`}>{tk.title}</span>
+                              <span className={`flex items-center gap-1.5 truncate ${tk.completed ? 'line-through text-[var(--text-muted)]' : 'text-[var(--text-main)]'}`}>
+                                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${tk.completed ? 'bg-[var(--text-muted)]' : getPriorityColor(tk.priority)}`} />
+                                <span className="truncate">{tk.title}</span>
+                              </span>
                               {linkedExamTitle && <span className="text-[9px] text-rose-500 truncate block">🎓 {linkedExamTitle}</span>}
                             </div>
                           </button>
@@ -964,16 +976,43 @@ const CalendarWidget: React.FC<CalendarWidgetProps> = ({ onDaySelect }) => {
         )}
 
         {/* Legend */}
-        <div className="px-4 py-2.5 border-t border-[var(--border)] flex flex-wrap gap-3 sm:gap-4 text-[10px] text-[var(--text-muted)] justify-between sm:justify-end">
+        <div className="px-4 py-2.5 border-t border-[var(--border)] flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 text-[10px] text-[var(--text-muted)] sm:justify-end">
           {viewMode === 'month' && (
-            <span className="sm:hidden text-[10px] opacity-60">{isItalian ? '← Scorri per cambiare mese →' : '← Swipe to switch month →'}</span>
+            <span className="sm:hidden text-[10px] opacity-60 text-center">
+              {isItalian ? '← Scorri per cambiare mese →' : '← Swipe to switch month →'}
+            </span>
           )}
-          <div className="flex flex-wrap items-center gap-3 sm:gap-4">
-            <span className="flex items-center gap-1"><Circle size={7} className="fill-rose-500 text-rose-500" /> {t('calendar.legend.exams')}</span>
-            <span className="flex items-center gap-1"><Circle size={7} className="fill-violet-500 text-violet-500" /> {t('calendar.legend.projects')}</span>
-            <span className="flex items-center gap-1"><Circle size={7} className="fill-amber-400 text-amber-400" /> {isItalian ? 'Sessioni' : 'Sessions'}</span>
-            <span className="flex items-center gap-1"><Circle size={7} className="fill-emerald-400 text-emerald-400" /> Flashcards</span>
-            <span className="flex items-center gap-1"><Circle size={7} className="fill-blue-400 text-blue-400" /> {t('calendar.legend.tasks')}</span>
+          <div className="flex flex-wrap items-center justify-center sm:justify-end gap-x-2.5 gap-y-1.5">
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/25 font-semibold">
+              🎓 {t('calendar.legend.exams')}
+            </span>
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-purple-500/10 text-purple-600 dark:text-purple-400 border border-purple-500/25 font-semibold">
+              📁 {t('calendar.legend.projects')}
+            </span>
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/25 font-semibold">
+              ⏱ {isItalian ? 'Sessioni' : 'Sessions'}
+            </span>
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 font-semibold">
+              🃏 Flashcards
+            </span>
+
+            <span className="hidden sm:inline-block h-3.5 w-px bg-[var(--border)] mx-0.5" aria-hidden="true" />
+
+            <span className="inline-flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-[var(--text-main)]/80">{t('calendar.legend.tasks')}:</span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
+                {t('tasks.priority.high')}
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
+                {t('tasks.priority.medium')}
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-blue-500 shrink-0" />
+                {t('tasks.priority.low')}
+              </span>
+            </span>
           </div>
         </div>
       </div>
@@ -993,7 +1032,7 @@ const CalendarWidget: React.FC<CalendarWidgetProps> = ({ onDaySelect }) => {
           {mobileEvents.dueCardsCount > 0 && (
             <button
               onClick={() => navigate('/cards', { state: { startInterleaved: true } })}
-              className="w-full p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-between text-xs font-bold text-emerald-400"
+              className="w-full p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-between text-xs font-bold text-emerald-700 dark:text-emerald-400"
             >
               <span>🃏 {mobileEvents.dueCardsCount} {isItalian ? 'Flashcard oggi' : 'Cards due'}</span>
               <span>{isItalian ? 'Studia →' : 'Study →'}</span>
@@ -1040,13 +1079,13 @@ const CalendarWidget: React.FC<CalendarWidgetProps> = ({ onDaySelect }) => {
             <div className="space-y-2.5">
               {mobileEvents.dayTests.map(test => (
                 <button key={test.id} onClick={() => navigate('/overview')} className="w-full text-left bg-rose-500/10 border border-rose-500/25 p-3 rounded-xl">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-rose-400">{t('calendar.legend.exams')}</div>
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-rose-600 dark:text-rose-400">{t('calendar.legend.exams')}</div>
                   <div className="font-bold text-sm text-[var(--text-main)] truncate">{test.title}</div>
                 </button>
               ))}
               {mobileEvents.dayProjects.map(p => (
-                <button key={p.id} onClick={() => navigate('/overview')} className="w-full text-left bg-violet-500/10 border border-violet-500/25 p-3 rounded-xl">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-violet-400">{t('calendar.legend.projects')}</div>
+                <button key={p.id} onClick={() => navigate('/overview')} className="w-full text-left bg-purple-500/10 border border-purple-500/25 p-3 rounded-xl">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-purple-600 dark:text-purple-400">{t('calendar.legend.projects')}</div>
                   <div className="font-bold text-sm text-[var(--text-main)] truncate">{p.title}</div>
                 </button>
               ))}
@@ -1055,7 +1094,7 @@ const CalendarWidget: React.FC<CalendarWidgetProps> = ({ onDaySelect }) => {
                 return (
                   <div key={s.id} className="bg-amber-500/10 border border-amber-500/25 p-3 rounded-xl flex items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-amber-500">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
                         {isItalian ? 'Sessione' : 'Session'} · {s.durationMinutes}m
                       </div>
                       <div className={`font-bold text-sm truncate ${s.completed ? 'line-through opacity-60' : 'text-[var(--text-main)]'}`}>{s.title}</div>

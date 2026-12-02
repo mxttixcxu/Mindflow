@@ -446,9 +446,9 @@ const CoachActionCard: React.FC<CoachActionCardProps> = ({ plan, actionId }) => 
   };
 
   const priorityBadge = (p?: string) => {
-    if (p === 'high') return 'bg-rose-500/12 text-rose-500 border-rose-500/30';
-    if (p === 'low') return 'bg-blue-500/12 text-blue-500 border-blue-500/30';
-    return 'bg-violet-500/12 text-violet-500 border-violet-500/30';
+    if (p === 'high') return 'bg-rose-500/12 text-rose-600 dark:text-rose-400 border-rose-500/30';
+    if (p === 'low') return 'bg-blue-500/12 text-blue-600 dark:text-blue-400 border-blue-500/30';
+    return 'bg-amber-500/12 text-amber-600 dark:text-amber-400 border-amber-500/30';
   };
 
   const hasRescheduleBlock =
